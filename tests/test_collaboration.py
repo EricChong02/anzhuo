@@ -18,12 +18,11 @@ def context(tmp_path,monkeypatch):
     session=Session(1,'测试',str(tmp_path))
     turn=Turn(started=time.time())
     calls=[]
-    monkeypatch.setattr(c.deepseek_api,'key',lambda:'fixture')
-    def chat(system,user,key,**kw):
+    async def chat(system,user,**kw):
         calls.append(json.loads(user))
-        kw['usage_sink'].update(prompt_tokens=100,completion_tokens=20,_model='observed-deepseek')
+        kw['usage_sink'].update(inputTokens=100,outputTokens=20,_model='gpt-6-luna')
         return '{"names":["甲","乙"]}'
-    monkeypatch.setattr(c.deepseek_api,'chat',chat)
+    monkeypatch.setattr(c.helpers,'luna_text',chat)
     args=dict(kind='extract',task='提取姓名',data='甲、乙',acceptance='两个姓名，JSON输出')
     return runner,session,turn,args,calls
 
@@ -32,16 +31,17 @@ def test_simple_delivery_review_and_linked_accounting(context):
     r,s,t,a,calls=context
     result=asyncio.run(c.simple(r,s,t,a))
     assert result['state']=='completed' and len(calls)==1
-    row=json.loads(c.job_path(r.registry.path.parent,'deepseek',result['job_id']).read_text())
-    assert row['accepted'] is None and row['attempts'][0]['tokens']['prompt_tokens']==100
+    row=json.loads(c.job_path(r.registry.path.parent,'luna',result['job_id']).read_text())
+    assert row['accepted'] is None and row['attempts'][0]['tokens']['inputTokens']==100
     assert t.agents['simple:'+result['job_id']]['model_source']=='observed'
-    v=c.review(r.registry.path.parent,s,t,dict(backend='deepseek',job_id=result['job_id'],accepted=True,evidence='JSON解析通过，姓名逐项核对一致'))
+    v=c.review(r.registry.path.parent,s,t,dict(backend='luna',job_id=result['job_id'],accepted=True,evidence='JSON解析通过，姓名逐项核对一致'))
     assert v['accepted']
     main=[dict(turn_id=row['parent_turn'],engine='claude',tokens={'total':200},cost=.1)]
     report=c.summary(r.registry.path.parent,0,main)
     assert report['accepted']==1 and report['main_turns']==1 and report['unreviewed']==0
     assert '甲' not in json.dumps(report,ensure_ascii=False)
-    assert report['tasks'][0]['attempts'][0]['estimated_cny_range'] is not None
+    assert 'estimated_cny_range' not in report['tasks'][0]['attempts'][0]
+    assert result['backend'] == 'luna' and row['model'] == 'gpt-6-luna'
     with pytest.raises(ValueError):asyncio.run(c.simple(r,s,t,{**a,'job_id':result['job_id']}))
 
 
@@ -50,15 +50,15 @@ def test_simple_one_correction_and_cross_task_denied(context):
     result=asyncio.run(c.simple(r,s,t,a))
     again={**a,'job_id':result['job_id']}
     with pytest.raises(ValueError):asyncio.run(c.simple(r,Session(2,'其他',s.cwd),t,again))
-    with pytest.raises(ValueError):c.review(r.registry.path.parent,s,Turn(started=t.started+10),dict(backend='deepseek',job_id=result['job_id'],accepted=True,evidence='核对'))
+    with pytest.raises(ValueError):c.review(r.registry.path.parent,s,Turn(started=t.started+10),dict(backend='luna',job_id=result['job_id'],accepted=True,evidence='核对'))
     assert asyncio.run(c.simple(r,s,t,again))['state']=='completed'
     with pytest.raises(ValueError,match='一次'):asyncio.run(c.simple(r,s,t,again))
 
 
 def test_simple_failure_unknown_usage_and_no_automatic_fallback(context,monkeypatch):
     r,s,t,a,calls=context
-    def fail(*a,**kw):raise TimeoutError()
-    monkeypatch.setattr(c.deepseek_api,'chat',fail)
+    async def fail(*a,**kw):raise TimeoutError()
+    monkeypatch.setattr(c.helpers,'luna_text',fail)
     result=asyncio.run(c.simple(r,s,t,a))
     assert result['state']=='failed' and not calls
     report=c.summary(r.registry.path.parent,0,[])

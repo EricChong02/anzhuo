@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import asyncio
 import json
 from types import SimpleNamespace as NS
@@ -19,8 +21,7 @@ def test_group_parser_rejects_missing_duplicate_foreign_and_html():
 
 
 def test_group_failure_never_falls_back_to_claude(monkeypatch):
-    monkeypatch.setattr(task_groups.deepseek_api, 'key', lambda:'secret-not-logged')
-    monkeypatch.setattr(task_groups, '_deepseek', lambda *args:'invalid json')
+    monkeypatch.setattr(task_groups.helpers, 'luna_text', AsyncMock(return_value='invalid json'))
     with pytest.raises(json.JSONDecodeError):
         asyncio.run(task_groups.classify([{'num':1,'title':'远窗界面'}],[]))
 

@@ -53,7 +53,7 @@ class ScheduleJobs:
             if inc.image_codes or inc.local_images or inc.files:
                 raise ValueError("定时任务请先用文字创建；需要的文件放在工作目录中")
             m, e = inline_overrides(cmd.text)
-            model = m if m in ("gpt", "deepseek") else next((k for k, v in MODELS.items() if v == m), "auto")
+            model = m if m in ("gpt", engines.LUNA.key) else next((k for k, v in MODELS.items() if v == m), "auto")
             plan.update(target=cmd.num or (b.registry.current if re.search("这个对话|接着|继续", cmd.text) else None),
                         model=model, effort=e or "medium")
             task = self.create(plan)
@@ -97,7 +97,7 @@ class ScheduleJobs:
                 c = await split.auto_choose(b, kind, [cwd])
                 pick, full = c.pick, c.full_model
             else:
-                pick, full = model, MODELS.get(model)
+                pick, full = model, engines.LUNA.key if engines.by_key(model) is engines.LUNA else MODELS.get(model)
             alt = engines.engine_of(pick)
             s = Session(num=num, name=task['title'], cwd=str(cwd), engine=alt or engines.CLAUDE.name,
                         model=full, effort=task['effort'], renamed=True, titled=True)
@@ -108,7 +108,10 @@ class ScheduleJobs:
             task['target'] = s.num
             b.schedules.save()
         else:
-            if model != "auto" and not engines.engine_of(model): s.model = MODELS[model]
+            if engines.by_key(model) is engines.LUNA:
+                s.model = engines.LUNA.key
+            elif model != "auto" and not engines.engine_of(model):
+                s.model = MODELS[model]
             s.effort = task['effort']
         s.awaiting = s.awaiting_kind = ""
         b.registry.save()

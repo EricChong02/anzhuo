@@ -34,7 +34,7 @@ class Config:
     folders: dict[str, str] = field(default_factory=dict)  # 短名 → 路径；网页新对话的菜单和“新开 短名：…”都用它
     search_roots: list[str] = field(default_factory=lambda: list(DEFAULT_SEARCH_ROOTS))  # “新开 某个词：…”按名字找文件夹的范围
     skip_names: list[str] = field(default_factory=list)  # 按名字找文件夹时跳过的文件夹名（前缀匹配），比如放私密资料的
-    deepseek_block: list[str] = field(default_factory=list)  # DeepSeek 对话（内容出境）不许碰的文件夹名（前缀匹配），如 ["私密"]
+    deepseek_block: list[str] = field(default_factory=list)  # GPT-6 Luna 对话不许碰的文件夹名（前缀匹配），如 ["私密"]
     scratch_root: str = "~/anzhuo-scratch"  # “不指定文件夹”时的临时文件夹放哪
     # ---- 干活的方式 ----
     max_parallel: int = 3
@@ -46,7 +46,8 @@ class Config:
     subagent_model: str = "sonnet"  # Claude 对话里派出的子代理默认用的模型；空 = 跟 Claude Code 默认（和主对话一样）
     reply_language: str = "简体中文"  # 让每个对话用什么语言回复；写成空字符串 = 不指定
     extra_instructions: str = ""  # 你自己追加给每个对话的固定要求（比如“做完小任务直接提交，不要问”）
-    translate_english: bool = False  # 默认关闭。打开后，回复里有大段英文时译成中文再给你看：只用 DeepSeek，失败保留原文
+    auto_title: bool = False  # 允许发送请求与回复片段给 Luna 起短名字
+    translate_english: bool = False  # 默认关闭。打开后，将回复及进度中的英文正文译成中文：只用 GPT-6 Luna，失败保留原文
     # ---- 安全与整理 ----
     auto_review: bool = False  # 危险命令交给 AI 审核员判断；false = 都等你点“允许”（默认）
     review_policy: str = ""  # 你额外授权审核员放行的事（比如“推送到我自己仓库的 dev 分支可以放行”）

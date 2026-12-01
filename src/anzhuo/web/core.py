@@ -279,7 +279,7 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
             t = b.runner.turns.get(s.num)
             out.append((s.num, s.updated, s.awaiting, s.seen > s.updated, bool(t),
                         (len(t.steps), t.steps[-1:], t.plan) if t else None,
-                        bool(t and t.confirm), b.runner.busy(s.num), s.hidden, s.pinned, s.name, s.task_group, s.task_group_manual, s.limit_until,
+                        (t.confirm["what"] if t and t.confirm else None), b.runner.busy(s.num), s.hidden, s.pinned, s.name, s.task_group, s.task_group_manual, s.limit_until,
                         s.rewind_at, s.auto_resume))
         return json.dumps(out, ensure_ascii=False, default=str)
 

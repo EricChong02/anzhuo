@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock
 import asyncio
 import json
 from types import SimpleNamespace as NS
@@ -5,7 +6,7 @@ from types import SimpleNamespace as NS
 import pytest
 from claude_agent_sdk import AssistantMessage, TextBlock, ToolUseBlock, ResultMessage
 
-from anzhuo import deepseek_api, thread, translate
+from anzhuo import helpers, thread, translate
 from anzhuo.engines import CLAUDE
 from anzhuo.report import Turn
 from anzhuo.sessions import Job, Session
@@ -18,22 +19,20 @@ def test_chinese_answer_with_english_source_title_is_not_translated(monkeypatch)
 
 
 def test_failed_translation_never_returns_limit_or_partial_text(monkeypatch):
-    monkeypatch.setattr(deepseek_api, 'key', lambda: 'fixture')
     for bad in ["You've hit your 5-hour limit · resets 3:40pm", '已翻译']:
-        monkeypatch.setattr(deepseek_api, 'chat', lambda *a, **kw: bad)
+        monkeypatch.setattr(helpers, 'luna_text', AsyncMock(return_value=bad))
         assert asyncio.run(translate.to_chinese('This paragraph explains the complete answer in detail. ' * 20)) is None
 
 
 def test_translation_preserves_chinese_code_and_links(monkeypatch):
-    monkeypatch.setattr(deepseek_api, 'key', lambda: 'fixture')
-    def chat(system, text, key, **kw):
+    async def chat(system, text, **kw):
         assert '已有中文' not in text and 'print(' not in text and 'https://' not in text
         return '我已经核对过这次修改，所有段落都完整保留。'
-    monkeypatch.setattr(deepseek_api, 'chat', chat)
+    monkeypatch.setattr(helpers, 'luna_text', chat)
     src = '已有中文。\n\nI have checked this change and preserved every paragraph completely.\n\n```python\nprint("one two three four five six seven eight")\n```\n\n[English source title with more than eight separate words here](https://example.com)'
     result, model = asyncio.run(translate.to_chinese(src))
     assert result.startswith('已有中文。') and src.split('```')[1] in result
-    assert src.split('\n\n')[-1] in result and model == 'DeepSeek'
+    assert src.split('\n\n')[-1] in result and model == helpers.LUNA_MODEL
 
 
 def test_history_keeps_all_final_blocks_and_messages():
@@ -59,15 +58,6 @@ def test_child_cannot_replace_main_answer_and_long_text_is_preserved():
     assert last == text
     assert turn.timeline[0]['text'] == text
     assert turn.timeline[-1]['sub']
-
-
-def test_deepseek_rejects_truncated_completion(monkeypatch):
-    class Response:
-        def raise_for_status(self): pass
-        def json(self): return {'choices': [{'finish_reason': 'length', 'message': {'content': '不完整译文'}}]}
-    monkeypatch.setattr(deepseek_api.requests, 'post', lambda *a, **kw: Response())
-    with pytest.raises(ValueError):
-        deepseek_api.chat('system', 'text', 'fixture', timeout=1)
 
 
 def test_recorded_canonical_answer_replaces_incomplete_history():

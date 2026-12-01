@@ -201,7 +201,8 @@ def test_chat_api(tmp_path, monkeypatch):
             assert w._sig_sessions() != before[0] and w._sig_thread(7) != before[1]
             t7 = await (await c.get("/_x/api/thread/7")).json()
             running = (await (await c.get("/_x/api/sessions")).json())["sessions"][1]
-            assert t7["live"]["plan"] == turn.plan
+            assert t7["live"]["plan"] == running["plan"] == turn.plan
+            assert running["started"] == turn.started and running["last_step"] == turn.steps[-1]
             assert t7["live"]["progress"] == running["progress"] == "第 3/3 步"
             before = (w._sig_sessions(), w._sig_thread(7))
             turn.plan[2]["status"] = "done"

@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock
 import asyncio
 import json
 from pathlib import Path
@@ -53,33 +54,50 @@ def test_reviewer_backend_error_cannot_approve(monkeypatch):
     assert asyncio.run(reviewer.review('删除', 'rm -rf /', '/tmp', '检查文件', [])) is None
 
 
-def test_naming_is_deepseek_only_and_preserves_original_on_failure(monkeypatch):
-    from anzhuo import deepseek_api
-    monkeypatch.setattr(deepseek_api, 'key', lambda: 'fixture')
-    def fail(*a, **kw): raise RuntimeError('offline')
-    monkeypatch.setattr(deepseek_api, 'chat', fail)
+def test_naming_is_luna_only_and_preserves_original_on_failure(monkeypatch):
+    from anzhuo import helpers
+    async def fail(*a, **kw): raise RuntimeError('offline')
+    monkeypatch.setattr(helpers, 'luna_text', fail)
     assert asyncio.run(REAL_TITLE('用户说的话', '正常完整答案')) == ''
-    monkeypatch.setattr(deepseek_api, 'chat', lambda *a, **kw: '远窗正文修复')
+    monkeypatch.setattr(helpers, 'luna_text', AsyncMock(return_value='远窗正文修复'))
     assert asyncio.run(REAL_TITLE('用户说的话', '正常完整答案')) == '远窗正文修复'
 
 
 def test_naming_does_not_send_fenced_or_blocked_folder_content(tmp_path, monkeypatch):
     from anzhuo.sessions import Runner, Registry, Session
     from anzhuo.config import Config
-    async def forbidden(*a, **kw): raise AssertionError('受限资料不能用于 DeepSeek 起名')
+    async def forbidden(*a, **kw): raise AssertionError('受限资料不能用于 Luna 起名')
     monkeypatch.setattr(naming, 'short_title', forbidden)
     async def done(*a): pass
-    runner = Runner(Registry(tmp_path/'sessions.json'), done, cfg=Config(deepseek_block=['私密资料']))
+    runner = Runner(Registry(tmp_path/'sessions.json'), done, cfg=Config(auto_title=True, deepseek_block=['私密资料']))
     for session in [Session(num=1, name='受限', cwd=str(tmp_path), root=str(tmp_path)),
                     Session(num=2, name='禁区', cwd=str(tmp_path/'私密资料'))]:
         asyncio.run(runner._auto_title(session, '私密内容', '私密回答'))
 
 
+def test_old_and_new_titles_require_explicit_opt_in(tmp_path, monkeypatch):
+    from anzhuo.config import Config
+    from anzhuo.sessions import Runner, Registry, Session
+
+    reg = Registry(tmp_path / 'sessions.json')
+    runner = Runner(reg, AsyncMock(), cfg=Config())
+    session = Session(1, '原名称', str(tmp_path))
+    reg.add(session)
+    title = AsyncMock(return_value='归档文档')
+    monkeypatch.setattr(naming, 'short_title', title)
+    asyncio.run(runner._auto_title(session, '新问题', '新回答'))
+    asyncio.run(runner.title_all(tmp_path))
+    title.assert_not_awaited()
+    runner.cfg.auto_title = True
+    asyncio.run(runner.title_all(tmp_path))
+    assert session.name == '归档文档'
+    title.assert_awaited_once()
+
+
 def test_group_failure_keeps_existing_cache(tmp_path, monkeypatch):
     cache = tmp_path / 'cache.json'
     cache.write_text('{}')
-    monkeypatch.setattr(task_groups.deepseek_api, 'key', lambda: 'fixture')
-    monkeypatch.setattr(task_groups, '_deepseek', lambda *a: 'invalid')
+    monkeypatch.setattr(task_groups.helpers, 'luna_text', AsyncMock(return_value='invalid'))
     with pytest.raises(ValueError):
         asyncio.run(task_groups.classify([{'num': 1, 'title': '测试'}], [], cache))
     assert cache.read_text() == '{}'

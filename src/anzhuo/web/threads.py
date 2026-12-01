@@ -422,7 +422,7 @@ class ThreadsMixin:
         return dict(e, text=text)
 
     async def _translate(self, key: str, text: str) -> None:
-        """后台翻译仅用 DeepSeek；失败照常显示原文，不影响正文。"""
+        """后台翻译使用 GPT Luna；失败照常显示原文，不影响正文。"""
         try:
             if done := await translate.to_chinese(text):
                 self._zh[key] = done[0]

@@ -21,12 +21,12 @@ function renderModel(st, onPick, isNew) {
   const ok = '<svg class="ok" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10" stroke="currentColor" fill="none" stroke-width="2.2"/></svg>';
   const row = k => `<button class="mo ${k === st.model ? 'on' : ''}" data-m="${esc(k)}"><span class="tx"><b>${esc(k === 'auto' ? '自动 · 按分工表' : label(k))}${k === 'fable' ? fableUse(limits) : ''}</b></span>${ok}</button>`;
   // 别家助手（走 ACP 的 Kimi 等）：每家一组、一行；开对话时选，对话里不换
-  const alt = modelOpts.map(m => m[0]).filter(k => !['opus', 'sonnet', 'haiku', 'fable', 'gpt'].includes(k));
+  const alt = modelOpts.map(m => m[0]).filter(k => !['opus', 'sonnet', 'haiku', 'fable', 'gpt', 'gpt-6-luna'].includes(k));
   const altRows = ks => ks.length ? `<div class="lb">其他助手</div>${ks.map(row).join('')}` : '';
-  const claude = modelOpts.map(m => m[0]).filter(k => k !== 'gpt' && !alt.includes(k));
+  const claude = modelOpts.map(m => m[0]).filter(k => !['gpt', 'gpt-6-luna'].includes(k) && !alt.includes(k));
   if (!isNew && st.model && st.model !== 'gpt' && !alt.includes(st.model) && !claude.includes(st.model)) claude.push(st.model);
   const gptChat = !isNew && st.model === 'gpt', altChat = !isNew && alt.includes(st.model);
-  const list = isNew ? (me.role === 'admin' ? row('auto') : '') + `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}${modelOpts.some(m => m[0] === 'gpt') ? `<div class="lb">GPT${hot(limitsGpt)}</div>${row('gpt')}` : ''}` + altRows(alt)
+  const list = isNew ? (me.role === 'admin' ? row('auto') : '') + `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}${modelOpts.some(m => m[0] === 'gpt') ? `<div class="lb">GPT${hot(limitsGpt)}</div>${row('gpt')}${opt('gpt-6-luna') ? row('gpt-6-luna') : ''}` : ''}` + altRows(alt)
     : gptChat ? `<div class="lb">GPT${hot(limitsGpt)}</div>${row('gpt')}`
     : altChat ? altRows([st.model])
     : `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}`;
@@ -56,6 +56,25 @@ document.addEventListener('click', e => { if (mpOpen && !e.target.closest('.mpw'
 function headStatus() {
   const s = sessions.find(x => x.num === sel), el = $('#hst');
   if (!s || !el) return;
-  el.className = s.status; el.textContent = s.status === 'idle' ? s.cwd.split('/').filter(Boolean).pop() || s.cwd : statusText(s);
+  const box = $('#workStatus');
+  const active = ['running', 'queued', 'awaiting', 'paused', 'error'].includes(s.status);
+  el.className = s.status;
+  el.textContent = s.cwd.split('/').filter(Boolean).pop() || s.cwd;
+  if (!box) return;
+  box.hidden = !active;
+  if (!active) { box.replaceChildren(); delete box.dataset.key; return; }
+  const plan = s.plan || [], label = rowState(s);
+  const key = JSON.stringify([s.status, s.started, label, plan]);
+  if (box.dataset.key === key) return;
+  const wasOpen = !!box.querySelector('details[open]');
+  const hadFocus = box.contains(document.activeElement);
+  box.dataset.key = key;
+  const line = `<span class="work-label">${esc(label)}</span>${elapsedLabel(s)}`;
+  const meter = s.status === 'running' ? `<div class="pbar ${plan.length ? '' : 'pbar-activity'}" aria-hidden="true">${plan.length ? plan.map(step => `<i class="${esc(step.status)}"></i>`).join('') : '<i class="doing"></i>'}</div>` : '';
+  box.innerHTML = '<span class="work-reconnect" role="status">正在重连…</span>' + (plan.length
+    ? `<details ${wasOpen ? 'open' : ''}><summary>${line}${ICON.chev}</summary>${planHTML(plan)}</details>`
+    : `<div class="work-line">${line}</div>`) + meter;
+  box.querySelector('.plan')?.removeAttribute('data-p');
+  if (hadFocus) box.querySelector('summary')?.focus({preventScroll: true});
 }
 

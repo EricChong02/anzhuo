@@ -1,10 +1,10 @@
-"""仅翻译英文正文，代码、链接与已有中文原样保留；DeepSeek 失败就照发原文，不回退 Claude。"""
+"""仅翻译英文正文，代码、链接与已有中文原样保留；GPT Luna 失败就照发原文，不回退 Claude。"""
 from __future__ import annotations
 
 import asyncio
 import logging
 import re
-from . import deepseek_api
+from . import helpers
 
 enabled = False   # 默认关闭；配置 translate_english = true 时打开（app.Bridge 启动时设置）
 
@@ -68,7 +68,7 @@ def _parts(text: str) -> list[tuple[str, bool]]:
 async def to_chinese(text: str, timeout: float = 90) -> tuple[str, str] | None:
     """所有需译段落完整通过才返回；失败、原样返回、截断都保留整篇原文。"""
     parts = _parts(text)
-    if not any(needed for _, needed in parts) or not (key := await asyncio.to_thread(deepseek_api.key)):
+    if not any(needed for _, needed in parts):
         return None
     async def run():
         out = []
@@ -76,14 +76,14 @@ async def to_chinese(text: str, timeout: float = 90) -> tuple[str, str] | None:
             if not needed:
                 out.append(part)
                 continue
-            raw = await asyncio.to_thread(deepseek_api.chat, SYSTEM, _prompt(part), key,
+            raw = await helpers.luna_text(SYSTEM, _prompt(part),
                                           timeout=timeout, purpose='translate')
             if not (zh := _clean(raw, part)):
                 return None
             leading = part[:len(part) - len(part.lstrip())]
             trailing = part[len(part.rstrip()):]
             out.append(leading + zh + trailing)
-        return ''.join(out), 'DeepSeek'
+        return ''.join(out), helpers.LUNA_MODEL
     try:
         return await asyncio.wait_for(run(), timeout)
     except Exception as e:  # noqa: BLE001 - 翻译不影响原任务

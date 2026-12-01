@@ -1,8 +1,8 @@
 """分工表：什么活交给谁。新事分为设计、工作文档、开发、简单任务，每档写
-首选（Claude 的型号 opus / sonnet …，或别家引擎 gpt / deepseek / kimi）、别家的具体型号、深度，和首选用不了时的备选。
+首选（Claude 的型号 opus / sonnet …，或别家引擎 gpt / gpt-6-luna / kimi）、别家的具体型号、深度，和首选用不了时的备选。
 
-新开对话、定时任务没点名模型时照它选；首选这家没装、没密钥、受限账号不能用、文件夹不许发给它（DeepSeek 禁区）时换备选，
-备选也不行就退回 Claude Sonnet。2026-11-15：工作文档默认 GPT，自动选 GPT 时任一窗口已用达 80% 转 DeepSeek；明确点名优先。其他额度策略：首选这家额度只是偏紧照用首选；
+新开对话、定时任务没点名模型时照它选；首选这家没装、没密钥、受限账号不能用、文件夹不许发给它（Luna 禁区）时换备选，
+备选也不行就退回 Claude Sonnet。2026-11-15：工作文档默认 GPT，自动选 GPT 时任一窗口已用达 80% 转 Luna；明确点名优先。其他额度策略：首选这家额度只是偏紧照用首选；
 告急或撞线（quota.py 按用量和速度分档，快干不了活了）才换备选，且备选那家要更宽裕（或同是 Claude、换成更省的型号）。配置写法见 config.example.toml 的 [split]；老写法 design_model / dev_model / simple_model 也认。"""
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ HELP = {"design": "前端代码、页面、交互、视觉设计、排版和审�
         "dev": "后端、脚本、算法等不涉及界面设计的开发",
         "simple": "查资料、整理文件、问答、小改动"}
 FIELDS = ("use", "model", "effort", "backup")
-DEFAULT = {"design": {"use": "opus"}, "work": {"use": "gpt", "backup": "deepseek"},
+DEFAULT = {"design": {"use": "opus"}, "work": {"use": "gpt", "backup": engines.LUNA.key},
            "dev": {"use": "sonnet"}, "simple": {"use": "sonnet"}}
 LEGACY = {"design": "design_model", "dev": "dev_model", "simple": "simple_model"}   # 老写法的键
 FALLBACK = "sonnet"
@@ -40,6 +40,10 @@ def normalize(raw: dict | None, legacy: dict | None = None) -> dict[str, dict]:
             old = LEGACY.get(kind)
             r = {"use": legacy[old]} if old and legacy.get(old) else DEFAULT[kind]
         out[kind] = row(**{k: str(r.get(k) or "").strip() for k in FIELDS})
+        if out[kind]["use"] in ("deepseek", engines.LUNA.key):
+            out[kind].update(use=engines.LUNA.key, model="")
+        if out[kind]["backup"] == "deepseek":
+            out[kind]["backup"] = engines.LUNA.key
         out[kind]["use"] = out[kind]["use"] or DEFAULT[kind]["use"]
     return out
 
@@ -51,7 +55,7 @@ def picks() -> list[tuple[str, str]]:
 
 
 def engine_models() -> dict[str, list[str]]:
-    """别家能填的型号（设置页给候选）：Codex 启动时问到的、DeepSeek 的 flash / pro……"""
+    """别家能填的型号（设置页给候选）：Codex 启动时问到的型号，以及固定的 Luna 型号"""
     return {e.key: e.models()[0] for e in engines.known() if e.pick_model == "own"}
 
 
@@ -97,7 +101,7 @@ class Choice:
         """Session.model 该填什么：Claude 填型号全名；别家（型号自己报的）填它的型号，没填就 None。"""
         if self.pick in MODELS:
             return MODELS[self.pick]
-        return self.model or None
+        return engines.LUNA.key if self.pick == engines.LUNA.key else self.model or None
 
 
 def usable(pick: str, paths: list, fenced: bool = False, cfg=None) -> str:
@@ -120,6 +124,8 @@ def usable(pick: str, paths: list, fenced: bool = False, cfg=None) -> str:
 
 def family(pick: str) -> str:
     """首选 / 备选算哪家的额度：Claude 的型号都算 claude，别家就是它的键。"""
+    if pick == engines.LUNA.key:
+        return engines.CODEX.key
     return engines.CLAUDE.key if pick in MODELS else pick
 
 
@@ -150,14 +156,17 @@ def choose(cfg, kind: str | None, paths: list[Path | str] = (), fenced: bool = F
     if engine == engines.CLAUDE.key:
         return Choice(next((x for x in (r["use"], r["backup"]) if x in MODELS), FALLBACK), "", r["effort"])
     if engine:
+        if engine == "deepseek":
+            engine = engines.LUNA.key
         return Choice(engine, r["model"] if r["use"] == engine else "", r["effort"])
 
+    used = max((w["used"] for w in quota.forecast(limits_gpt or {}).values()), default=0)
+
     def automatic(c: Choice) -> Choice:
-        used = max((w["used"] for w in quota.forecast(limits_gpt or {}).values()), default=0)
-        if (c.pick == "gpt" and (used >= .8 or (not limits_gpt and levels.get("gpt") == "撞线"))
-                and not usable("deepseek", list(paths), fenced, cfg)):
-            return Choice("deepseek", effort=c.effort,
-                          note=f"GPT 额度已用 {used:.0%}，自动转给 DeepSeek" if used >= .8 else "GPT 额度用完，自动转给 DeepSeek")
+        if (c.pick == "gpt" and .8 <= used < 1
+                and not usable(engines.LUNA.key, list(paths), fenced, cfg)):
+            return Choice(engines.LUNA.key, effort=c.effort,
+                          note=f"GPT 额度已用 {used:.0%}，自动转给 GPT-6 Luna")
         return c
 
     if (family(r["use"]) == engines.CLAUDE.key and levels.get("claude") == "撞线"
@@ -171,11 +180,13 @@ def choose(cfg, kind: str | None, paths: list[Path | str] = (), fenced: bool = F
         if adjusted.pick != primary.pick:
             return adjusted
         lv = levels.get(family(r["use"]), "充足")
-        # GPT → DeepSeek 按实际 80% 门槛，不因速度预测在低用量时提前切换。
-        exact_gpt = r["use"] == "gpt" and r["backup"] == "deepseek"
+        # GPT → Luna 按实际 80% 门槛，不因速度预测在低用量时提前切换。
+        exact_gpt = r["use"] == "gpt" and r["backup"] == engines.LUNA.key
         if not exact_gpt and lv in quota.SWITCH and backup_ok and _roomier(r["use"], r["backup"], levels):
             return automatic(Choice(r["backup"], "", r["effort"], note=f"{_label(r['use'])} 额度{lv}，换备选"))
-        if lv == "撞线" and not backup_ok and family(r["use"]) != family(FALLBACK) and levels.get(family(FALLBACK)) != "撞线":
+        exhausted = used >= 1 if family(r["use"]) == "gpt" and limits_gpt else lv == "撞线"
+        same_quota = family(r["backup"]) == family(r["use"])
+        if exhausted and (not backup_ok or same_quota) and family(r["use"]) != family(FALLBACK) and levels.get(family(FALLBACK)) != "撞线":
             return Choice(FALLBACK, "", r["effort"], note=f"{_label(r['use'])} 额度撞线")
         return primary
     if backup_ok:
@@ -191,7 +202,7 @@ async def auto_choose(bridge, kind: str | None, paths=(), fenced: bool = False, 
 
     c = pick()
     r = bridge.cfg.split.get(kind or "simple", bridge.cfg.split["simple"])
-    may_use_gpt = (c.pick == "gpt" or "gpt" in (r["use"], r["backup"])
+    may_use_gpt = (family(c.pick) == "gpt" or any(family(x) == "gpt" for x in (r["use"], r["backup"]))
                    or (family(r["use"]) == "claude" and bridge.quota_levels.get("claude") == "撞线"))
     if not engine and not fenced and may_use_gpt and engines.CODEX.available():
         try:
@@ -204,7 +215,7 @@ async def auto_choose(bridge, kind: str | None, paths=(), fenced: bool = False, 
 
 
 def describe(cfg) -> str:
-    """一行说清分工表：设计与前端用 opus，工作与文档用 gpt（备选 deepseek），开发用 sonnet。"""
+    """一行说清分工表：设计与前端用 opus，工作与文档用 gpt（备选 gpt-6-luna），开发用 sonnet。"""
     table = getattr(cfg, "split", None) or normalize(None)
     parts = []
     for kind, name in KINDS.items():

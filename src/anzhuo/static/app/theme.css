@@ -601,3 +601,22 @@ button.opt:active{background:var(--accsoft)}
 :root{--sky-top:#e2e9ee}
 @media (prefers-color-scheme:dark){:root{--sky-top:#2e3a45}}
 html,body{background:var(--sky) var(--sky-top);background-attachment:fixed}
+
+/* 进度留在可滚动的消息区外，手机上翻历史时依然可见。 */
+.work-status{flex:none;padding:4px max(16px,env(safe-area-inset-left)) 8px;border-bottom:1px solid var(--line);color:var(--ink);font-size:var(--t2)}
+.work-status[hidden],.work-reconnect{display:none}
+.work-status summary,.work-line{display:flex;align-items:center;gap:8px;min-width:0}
+.work-status summary{cursor:pointer;list-style:none;min-height:32px}
+.work-status summary::-webkit-details-marker{display:none}
+.work-status summary svg{flex:none;width:16px;height:16px;color:var(--mute)}
+.work-status details[open] summary svg{transform:rotate(90deg)}
+.work-label,.item .sx{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.work-label{flex:1;font-weight:550}
+.work-status .plan{max-height:28dvh;overflow:auto;margin:6px 0 0;cursor:default}
+.work-status .pbar{padding:0;margin:3px 0 0;cursor:default}
+.elapsed{flex:none;font-size:var(--t1);color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+.stream-reconnecting .work-reconnect{display:block;color:var(--mute)}
+.stream-reconnecting .work-status>:not(.work-reconnect){display:none}
+.stream-reconnecting #list .item:is(.running,.queued,.awaiting) .st>.sx,
+.stream-reconnecting #list .item:is(.running,.queued,.awaiting) .st>.elapsed{display:none}
+.stream-reconnecting #list .item:is(.running,.queued,.awaiting) .st::after{content:"正在重连…"}

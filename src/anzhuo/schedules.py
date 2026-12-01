@@ -10,6 +10,8 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
+from .helpers import LUNA_MODEL
+
 
 
 def local_zone() -> ZoneInfo:
@@ -31,7 +33,7 @@ def set_timezone(name: str) -> None:
 
 
 ACTIVE = {'dispatching', 'submitted', 'running'}
-MODELS = {'auto', 'opus', 'sonnet', 'haiku', 'fable', 'gpt', 'deepseek'}
+MODELS = {'auto', 'opus', 'sonnet', 'haiku', 'fable', 'gpt', LUNA_MODEL}
 
 def next_slot(task: dict, now: float) -> float | None:
     if task['kind'] == 'once': return None
@@ -62,6 +64,9 @@ class Schedules:
                 return
         changed = False
         for task in self.tasks.values():
+            if task.get('model') == 'deepseek':
+                task['model'] = LUNA_MODEL
+                changed = True
             if task.get('state') in ACTIVE:
                 task.update(state='uncertain', enabled=False, error='远窗在上次执行期间重启，请查看对应对话后决定是否重新安排')
                 changed = True
@@ -89,6 +94,7 @@ class Schedules:
         kind = data.get('kind')
         if kind not in {'once', 'daily', 'weekly'}: raise ValueError('请选择单次、每天或每周')
         model = data.get('model') or 'auto'
+        if model == 'deepseek': model = LUNA_MODEL
         if model not in MODELS: raise ValueError('不支持这个模型')
         effort = data.get('effort') or 'medium'
         if effort not in {'low','medium','high','xhigh','max'}: raise ValueError('不支持这个思考深度')
@@ -126,6 +132,9 @@ class Schedules:
         if action == 'delete': del self.tasks[key]
         elif action == 'pause': task['enabled'] = False
         elif action == 'resume':
+            if task.get('model') == 'deepseek':
+                task['model'] = LUNA_MODEL
+                changed = True
             if task.get('state') in ACTIVE: raise ValueError('当前一轮还在执行')
             if task['kind'] == 'once' and not task.get('next_at'):
                 raise ValueError('单次任务已提交过，请修改时间重新安排')

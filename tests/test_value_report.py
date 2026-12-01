@@ -82,7 +82,7 @@ def test_background_weekly_report_stays_local(tmp_path, monkeypatch):
 
     week = (time.time() - 8 * 86400, time.time() - 7200)
     monkeypatch.setattr(value_report, "weeks", lambda _: [week])
-    monkeypatch.setattr(value_report, "deepseek_ask", lambda: pytest.fail("后台统计不应联系 DeepSeek"))
+    monkeypatch.setattr(value_report, "luna_ask", lambda *args: pytest.fail("后台统计不应联系 Luna"))
     monkeypatch.setattr(value_report, "build", lambda data_dir, sessions, snaps, spend: [])
     async def sleep(seconds):
         if seconds != 120:

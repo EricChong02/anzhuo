@@ -70,7 +70,6 @@ class Bridge:
         translate.enabled = cfg.translate_english
         from . import schedules as _sch
         _sch.set_timezone(cfg.timezone)
-        self.runner.auto_title = True
         self.runner.on_usage = self._usage
         self.spend = LocalSpend(data_dir / "localspend.json")   # 本机全部 Claude Code 的消耗：换算周额度 % 用
         try:
@@ -309,6 +308,8 @@ class Bridge:
             chosen = await split.auto_choose(self, kind, [cwd, *add_dirs], fenced=bool(root), engine=engine)
             model, engine_model = MODELS.get(chosen.pick, chosen.pick), engine_model or chosen.model or None
             effort = effort or chosen.effort or None
+        if engines.by_key(model or said_model) is engines.LUNA:
+            engine_model = engines.LUNA.key
         alt = engines.engine_of(model or said_model)   # 选的是别家（GPT、Kimi 等）：换引擎，模型那一栏不再是 Claude 的型号
         if root and alt and not engines.get(alt).fenced_ok:   # 受限账号只用 Claude
             model = said_model = alt = None
@@ -432,7 +433,8 @@ class Bridge:
         asyncio.create_task(housekeeping.spend_loop(self))
         asyncio.create_task(housekeeping.value_loop(self))   # 每周“额度换来了什么”
         asyncio.create_task(self.jobs.loop())
-        asyncio.create_task(self.runner.title_all(self.data_dir / "turns"))   # 旧对话补上短名字
+        if self.cfg.auto_title:
+            asyncio.create_task(self.runner.title_all(self.data_dir / "turns"))   # 旧对话补上短名字
         from .codex import codex_bin, probe_models
         if codex_bin():   # 记下 Codex 能用哪些型号（Sol / Terra / Luna …），网页菜单用
             asyncio.create_task(probe_models())

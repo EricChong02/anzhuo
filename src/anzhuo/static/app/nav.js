@@ -105,6 +105,7 @@ function openSession(num, fromPop, view, hit = null) {
   const s = sessions.find(x => x.num === num) || {name: '#' + num, cwd: ''};
   $('#main').innerHTML = `<div class="head"><button class="icon-btn back" id="back">${ICON.back}</button>
       <div class="ti"><b class="wt"><span class="tt">${esc(s.name)}</span></b><span id="hst"></span></div><span id="usageBox"></span><span id="headActs"></span></div>
+    <div id="workStatus" class="work-status" hidden></div>
     <div class="feed" id="feed"><div class="col" id="col"><div class="note">读取中…</div></div></div>
     ${composerHTML('说点什么…')}`;
   $('#back').onclick = () => history.state && history.state.s ? history.back() : goList();
@@ -142,14 +143,20 @@ function connectEvents() {
   if (es) es.close();
   esNum = n; esOk = false;
   es = new EventSource('/_x/api/events?num=' + n);
-  let connected = false;
+  const stream = es;
   es.onopen = () => {
+    if (es !== stream) return;
     esOk = true;
+    document.documentElement.classList.remove('stream-reconnecting');
     setOffline(false);
-    if (connected) { loadSessions(); loadThread(); }
-    connected = true;
+    // 服务端用建连时的状态作基线，首次连接和恢复后都需要读取一次当前快照。
+    loadSessions(); loadThread();
   };
-  es.onerror = () => { esOk = false; setConn('wait'); };          // 浏览器会自己重连；期间退回定时问
+  es.onerror = () => {
+    if (es !== stream) return;
+    esOk = false; document.documentElement.classList.add('stream-reconnecting');
+    setConn('wait');
+  };          // 浏览器会自己重连；期间退回定时问
   es.addEventListener('s', () => loadSessions());
   es.addEventListener('t', () => loadThread());
   es.addEventListener('p', e => { partialText = JSON.parse(e.data).text || ''; showPartial(); });

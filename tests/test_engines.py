@@ -211,47 +211,32 @@ def test_other_engines_keep_their_model(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
-def test_deepseek_engine_env_block_and_cost(monkeypatch):
-    """DeepSeek：Claude Code 换后端；密钥只从钥匙串来；私密文件夹不开工、中途也碰不到；消耗按 DeepSeek 价重算。"""
-    from anzhuo.engines import deepseek
-    monkeypatch.setattr(deepseek, "api_key", lambda: "sk-test")
-    e = engines.DEEPSEEK
-    assert engines.get("deepseek") is e and engines.engine_of("deepseek") == "deepseek" and not e.fenced_ok
-    r, s = NS(subagent_model="", deepseek_block=["私密资料"]), Session(num=1, name="x", cwd="/tmp")
-    env = e.env(r, s)
-    assert env["ANTHROPIC_BASE_URL"] == deepseek.BASE_URL and env["ANTHROPIC_AUTH_TOKEN"] == "sk-test"
-    assert env["ANTHROPIC_MODEL"] == "deepseek-flash" and e.model_for(s) == "deepseek-flash"
-    s.model = "deepseek-v4-pro"
-    assert e.env(r, s)["ANTHROPIC_MODEL"] == "deepseek-v4-pro"
-    assert deepseek.blocked_by(["/Users/x/Projects/私密资料/微信"], ["私密资料"]) == "私密资料"
-    assert deepseek.blocked_by(["/Users/x/Projects/04_项目"], ["私密资料"]) == ""
-    hook = e.extra_hooks(r, s)[0].hooks[0]
-    denied = asyncio.run(hook({"tool_input": {"file_path": "/p/私密资料/a.txt"}}, None, None))
-    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert asyncio.run(hook({"tool_input": {"command": "ls"}}, None, None)) == {}
-    usd = deepseek.cost_usd({"deepseek-flash": {"inputTokens": 1_000_000, "cacheReadInputTokens": 0, "outputTokens": 0}})
-    assert abs(usd - 1 / deepseek.CNY_PER_USD) < 1e-9
+def test_legacy_deepseek_session_uses_luna_and_preserves_directory_limits():
+    from anzhuo.codex import CodexConn
+    old = Session(num=1, name="原对话", cwd="/tmp", engine="deepseek", model="deepseek-v4-pro", claude_id="old")
+    assert (old.engine, old.model, old.claude_id) == ("codex", engines.LUNA.key, "old")
+    assert engines.engine_of("deepseek") == "codex" and not engines.LUNA.fenced_ok
+    cfg = NS(deepseek_block=["私密"])
+    assert engines.LUNA.refuses(cfg, ["/work/私密资料/附件"]) == "私密"
+    assert not engines.LUNA.refuses(cfg, ["/work/普通"])
+    params = {"sandbox": "workspace-write", "config": {}}
+    CodexConn("/work", lambda *a: None, blocked_prefixes=("私密",))._protect_directories(params)
+    assert "sandbox" not in params
+    profile = params["config"]["permissions"]["luna"]["filesystem"]
+    assert profile["/**/私密*/**"] == "deny" and profile[":workspace_roots"] == "write"
 
 
 def test_said_engine_model(monkeypatch):
-    """话里点别家的型号：gpt luna → Codex 能用的最新 luna；deepseek pro → v4-pro。"""
+    """话里点别家的型号：gpt luna → Codex 能用的最新 luna；deepseek pro → Luna。"""
     from anzhuo import codex
     from anzhuo.intent import inline_overrides, said_engine_model
     monkeypatch.setattr(codex, "MODELS_SEEN", {"gpt-6.1-sol": "", "gpt-6-luna": "", "gpt-5.6-luna": ""})
     assert said_engine_model("codex", "用 gpt luna 改个按钮") == "gpt-6-luna"
     assert said_engine_model("codex", "交给 codex 做") is None
-    assert said_engine_model("deepseek", "用 deepseek pro 查查") == "deepseek-v4-pro"
-    assert said_engine_model("deepseek", "用 deepseek 查查") is None
-    assert inline_overrides("用 deepseek 查个资料")[0] == "deepseek"
-
-
-def test_deepseek_context_pct_uses_1m_window():
-    """Claude Code 不认识 DeepSeek 型号、按 200K 报百分比；DeepSeek 按 1M 自己折，Claude 照它报的。"""
-    from anzhuo.engines.catalog import CLAUDE, DEEPSEEK
-    usage = {"totalTokens": 100_000, "percentage": 50.0}
-    assert DEEPSEEK.context_pct(usage) == 10.0
-    assert CLAUDE.context_pct(usage) == 50.0
-    assert DEEPSEEK.context_pct({"totalTokens": 0, "percentage": 3.0}) == 3.0
+    assert said_engine_model("deepseek", "用 deepseek pro 查查") == engines.LUNA.key
+    assert said_engine_model("deepseek", "用 deepseek 查查") == engines.LUNA.key
+    for phrase in ("用 deepseek 查个资料", "模型用 Luna", "用 gpt-6-luna", "用 GPT Luna"):
+        assert inline_overrides(phrase)[0] == engines.LUNA.key
 
 
 def test_model_feedback_waits_and_does_not_merge(monkeypatch):

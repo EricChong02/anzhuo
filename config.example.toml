@@ -28,8 +28,8 @@
 # max_parallel = 3             # 最多同时几个对话在干活，多的排队
 # default_effort = "medium"    # 默认思考深度：low / medium / high / xhigh / max
 # 分工表：新开对话没指定模型时，代码仓里按开发档、别处按简单任务档，照下表交给谁（网页 管理 · 设置 里也能改）。
-#   use    首选：Claude 的型号 opus / sonnet / haiku / fable，或别家 gpt（Codex）/ deepseek / kimi
-#   model  别家自己的型号（如 gpt-5.5-terra、deepseek-v4-pro）；不写 = 它自己默认的。Claude 不用写
+#   use    首选：Claude 的型号 opus / sonnet / haiku / fable，或别家 gpt（Codex）/ gpt-6-luna / kimi
+#   model  别家自己的型号（如 gpt-5.5-terra、gpt-6-luna）；不写 = 它自己默认的。Claude 不用写
 #   effort 思考深度 low / medium / high / xhigh / max；不写 = 默认
 #   backup 备选：首选没装、没密钥、受限账号不能用、文件夹在 deepseek_block 里时换它；
 #          首选那家额度告急或撞线、备选那家更宽裕时也换它（偏紧不换，质量优先）；不写就退回 Claude Sonnet
@@ -38,14 +38,15 @@
 # use = "opus"
 # [split.work]                 # 工作、文档、汇报、通知、论文、安排和进度跟踪
 # use = "gpt"
-# backup = "deepseek"           # 自动 GPT 任一额度窗口实际已用达 80% 转 DeepSeek
+# backup = "gpt-6-luna"           # 自动 GPT 任一额度窗口实际已用达 80% 转 GPT Luna
 # [split.dev]                  # 后端、脚本、算法等不涉及前端设计的开发
 # use = "sonnet"
 # [split.simple]               # 简单任务（查资料、整理文件、问答、小改动）
 # use = "sonnet"
 # subagent_model = "sonnet"    # 对话里派出的子代理默认用的模型；写 "" = 跟主对话一样
 # reply_language = "简体中文"   # 让每个对话用什么语言回复；写 "" 表示不指定
-# translate_english = false    # 默认关闭。想看中文版的思考过程和英文回复，改成 true：只用 DeepSeek；失败保留原文，不回退 Claude
+# auto_title = false           # 用 GPT Luna 按首轮请求、回复各最多 400 字自动命名
+# translate_english = false    # 默认关闭。想看中文版的思考过程和英文回复，改成 true：只用 GPT Luna；失败保留原文，不回退 Claude
 # extra_instructions = ""      # 你自己的固定要求，会追加给每个对话，例如：“小改动做完直接提交，不用问我”
 
 # ───────── 安全与整理（默认都是保守的）─────────
@@ -59,10 +60,10 @@
 # scratch_root = "~/anzhuo-scratch"   # “不指定文件夹”时的临时文件夹放哪
 # search_roots = ["~/Projects", "~/Desktop", "~/Documents", "~/Downloads"]   # “新开 某个词：…”按名字找文件夹的范围
 # skip_names = []              # 按名字找时要跳过的文件夹名（前缀匹配），比如放私密资料的
-# deepseek_block = ["私密"]       # DeepSeek 对话（内容出境）不许碰的文件夹名（前缀匹配）：在里面不开工，中途碰到也拒掉
+# deepseek_block = ["私密"]   # 沿用旧配置的目录限制，按文件夹名前缀匹配
 
 # 按任务自动分类（可选，默认关闭）：向模型发送标题、目录末级名称和最多400字摘要。
-# 使用 DeepSeek；失败或没有密钥时保留原分组，不调用 Claude。
+# 使用 GPT Luna；调用失败或未登录 Codex时保留原分组，不调用 Claude。
 # task_grouping = true
 
 # 多账号（可选）：不配时沿用 web_user，一个账号照常使用。

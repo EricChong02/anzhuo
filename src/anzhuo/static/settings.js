@@ -54,7 +54,7 @@ button.st-r{cursor:pointer} @media (hover:hover){button.st-r:hover{background:va
     const t = String(v || '').trim().split('\n')[0];
     return t || '未设置';
   }
-  // 选项名去掉括号里的说明（“DeepSeek（Claude Code）”→“DeepSeek”），这台电脑用不了的照实标上
+  // 选项名去掉括号里的说明（“GPT（Codex）”→“GPT”），这台电脑用不了的照实标上
   const pickName = (f, k) => { const t = label(f.picks, k); return t.replace(/（.*?）/g, '') + (/用不了/.test(t) ? '（用不了）' : ''); };
   const tierValue = (f, r) => !CLAUDE.has(r.use) && r.model ? r.model : pickName(f, r.use);
 

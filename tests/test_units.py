@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock
 import pytest
 
 from anzhuo import folders, report
@@ -131,22 +132,21 @@ def test_router_parse():
     assert _parse("不是 JSON", {1}) is None
 
 
-def test_classify_kind_prefers_deepseek(monkeypatch, real_classify_kind):
-    """判断档位只问 DeepSeek；失败沿用本地规则，不偷偷调用 Claude。"""
+def test_classify_kind_prefers_luna(monkeypatch, real_classify_kind):
+    """判断档位只问 Luna；失败沿用本地规则，不偷偷调用 Claude。"""
     import asyncio
     import requests
-    from anzhuo import deepseek_api
+    from anzhuo import helpers
     router = pytest.importorskip("anzhuo.router")
     asked = []
 
-    monkeypatch.setattr(deepseek_api, "key", lambda: "k")
-    monkeypatch.setattr(deepseek_api, "chat", lambda *a, **k: " Design\n")
+    monkeypatch.setattr(helpers, "luna_text", AsyncMock(return_value=" Design\n"))
     assert asyncio.run(real_classify_kind("设计一节课")) == "design" and not asked
 
-    def down(*a, **k):
+    async def down(*a, **k):
         raise requests.Timeout()
-    for bad in (down, lambda *a, **k: "我觉得是开发"):
-        monkeypatch.setattr(deepseek_api, "chat", bad)
+    for bad in (down, AsyncMock(return_value="我觉得是开发")):
+        monkeypatch.setattr(helpers, "luna_text", bad)
         assert asyncio.run(real_classify_kind("加个功能")) is None
     assert not asked
 

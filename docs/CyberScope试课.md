@@ -1,6 +1,6 @@
 # 用远窗试课和改课
 
-安装远窗后，可以直接使用 Claude Code、Codex，或把 DeepSeek 配成 Claude Code 的后端来远程工作。CyberScope 试课模块默认关闭。如果你用自己的 CyberScope 备课，可以开启模块，在手机或电脑上预览课件、按屏反馈，再通过远窗修改课程。
+安装远窗后，可以直接使用 Claude Code、Codex来远程工作。CyberScope 试课模块默认关闭。如果你用自己的 CyberScope 备课，可以开启模块，在手机或电脑上预览课件、按屏反馈，再通过远窗修改课程。
 
 ## 在自己的电脑上启用
 

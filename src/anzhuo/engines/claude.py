@@ -558,7 +558,7 @@ class ClaudeEngine(Engine):
                     if isinstance(b, ToolUseBlock):
                         if main:
                             continuing = False
-                        remember_agent_tool(turn, b, self.model_for(s) if self.key == "deepseek" else subagent_model or turn.model or s.model)
+                        remember_agent_tool(turn, b, subagent_model or turn.model or s.model)
                         if label := step_label(b.name, b.input or {}):
                             turn.steps.append(label)
                             e = {"t": time.time(), "kind": "do", "text": label, "detail": _tool_detail(b.name, b.input or {})}

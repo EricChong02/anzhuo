@@ -29,13 +29,30 @@ async function organizeTasks(force = false) {
 }
 // 侧栏分为置顶、现在（要你看 / 在做 / 刚做完的，按急缓排）、任务（其余按任务收起来）
 // 平时的对话一行：名字左、时间右；有状态（在做、等你、出错、做完了）才多一行说明
-const ROW_STATE = s => ['running', 'queued', 'awaiting', 'error', 'paused'].includes(s.status) ? statusText(s) : s.suggest ? '有建议' : s.unread ? '做完了' : '';
+function rowState(s) {
+  if (s.status === 'awaiting') return s.detail || '等你确认';
+  if (s.status === 'running') {
+    if (s.detail?.startsWith('正在压缩')) return '正在压缩上下文';
+    if (s.plan?.length) {
+      const done = s.plan.filter(step => step.status === 'done').length;
+      const current = s.plan.filter(step => step.status === 'doing').map(step => step.text).join('、');
+      return `已完成 ${done}/${s.plan.length}${current ? ' · ' + current : ''}`;
+    }
+    return s.last_step ? '最近操作 · ' + s.last_step : '正在处理';
+  }
+  if (['queued', 'error', 'paused'].includes(s.status)) return statusText(s);
+  return s.suggest ? '有建议' : s.unread ? '已完成' : '';
+}
+function elapsedLabel(s) {
+  if (!s.started || !['running', 'awaiting'].includes(s.status)) return '';
+  return `<small class="elapsed">已用 <span class="tick" data-t0="${Number(s.started)}">${dur(Date.now() / 1000 - s.started)}</span></small>`;
+}
 const NOW = s => ['awaiting', 'error', 'running', 'queued', 'paused'].includes(s.status) || s.unread || s.suggest;
 const RANK = s => ['awaiting', 'error', 'running', 'queued', 'paused', 'idle'].indexOf(s.status);
 function sideRow(s) {
-  const state = ROW_STATE(s);
+  const state = rowState(s);
   return `<div class="swipe"><button class="swdel" data-d="${s.num}" tabindex="-1">删除</button><button class="item ${s.status} ${s.suggest ? 'suggest' : ''} ${s.unread && s.num !== sel ? 'unread' : ''} ${s.num === sel ? 'sel' : ''} ${state ? '' : 'one'}" data-n="${s.num}">
-      <span class="tx"><div class="nl"><span class="nm">${esc(s.name)}</span>${engTag(s.engine)}<span class="tm">${esc(ago(s.updated))}</span></div>${state ? `<div class="st"><span class="dot"></span><span class="sx">${esc(state)}</span></div>` : ''}</span><span class="more" data-m="${s.num}">⋯</span></button></div>`;
+      <span class="tx"><div class="nl"><span class="nm">${esc(s.name)}</span>${engTag(s.engine)}<span class="tm">${esc(ago(s.updated))}</span></div>${state ? `<div class="st"><span class="dot"></span><span class="sx" title="${esc(state)}">${esc(state)}</span>${elapsedLabel(s)}</div>` : ''}</span><span class="more" data-m="${s.num}">⋯</span></button></div>`;
 }
 function renderSide() {
   XE.emit('side', {query});

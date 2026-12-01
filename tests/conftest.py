@@ -33,10 +33,12 @@ def _no_classify(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_deepseek_key(monkeypatch):
-    """测试里不读钥匙串、不真的连 DeepSeek（辅助步骤失败时保留原文或沿用本地规则）。"""
-    from anzhuo import deepseek_api
-    monkeypatch.setattr(deepseek_api, "key", lambda: None)
+def _offline_luna(monkeypatch):
+    """默认离线，模型接口用例自行注入回复。"""
+    from anzhuo import helpers
+    async def offline(*args, **kwargs):
+        raise RuntimeError("测试未提供 Luna 回复")
+    monkeypatch.setattr(helpers, 'luna_text', offline)
 
 
 @pytest.fixture(autouse=True)

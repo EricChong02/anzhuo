@@ -175,27 +175,27 @@ def test_dispatch_through_real_runner_and_mock_model(tmp_path,monkeypatch):
     asyncio.run(go())
 
 
-def test_scheduled_work_uses_classifier_and_quota(tmp_path, monkeypatch):
-    router = pytest.importorskip("anzhuo.router")
+def test_saved_deepseek_schedule_dispatches_luna(tmp_path, monkeypatch):
     from anzhuo.app import Bridge
     from anzhuo.config import Config
-    from anzhuo.engines import CODEX, DEEPSEEK
-    from test_bridge import FakeDT
-
-    async def classify(text, timeout=15):
-        return 'work'
-    monkeypatch.setattr(router, 'classify_kind', classify)
-    monkeypatch.setattr(type(CODEX), 'available', lambda self: True)
-    monkeypatch.setattr(type(DEEPSEEK), 'available', lambda self: True)
+    from anzhuo.dingtalk import NoDingTalk
+    from anzhuo.engines import LUNA
 
     async def go():
-        b = Bridge(Config(scratch_root=str(tmp_path/'scratch')), FakeDT(), tmp_path/'data')
-        b.runner.limits_gpt = {'seven_day': (.8, None)}
+        data = tmp_path / 'data'
+        data.mkdir()
+        path = data / 'schedules.json'
+        store = Schedules(path)
+        task = store.upsert(later(model=LUNA.key))
+        task['model'] = 'deepseek'
+        store.save()
+        bridge = Bridge(Config(scratch_root=str(tmp_path / 'scratch')), NoDingTalk(), data)
         submitted = []
-        monkeypatch.setattr(b.runner, 'submit', lambda s, j: submitted.append(s))
-        for model, expected in [('auto', 'deepseek'), ('gpt', 'codex'), ('opus', 'claude')]:
-            t = b.jobs.create(later(prompt='汇报工作进度', model=model))
-            t['run_id'] = model
-            await b.jobs.dispatch(t)
-            assert submitted[-1].engine == expected
+        monkeypatch.setattr(bridge.runner, 'submit', lambda session, job: submitted.append(session))
+        loaded = bridge.schedules.tasks[task['id']]
+        assert loaded['model'] == LUNA.key
+        loaded['run_id'] = 'fixture'
+        await bridge.jobs.dispatch(loaded)
+        assert (submitted[0].engine, submitted[0].model) == ('codex', LUNA.key)
+        assert Schedules(path).tasks[task['id']]['model'] == LUNA.key
     asyncio.run(go())

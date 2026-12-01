@@ -3,10 +3,10 @@
 口径（2026-11-28 和定）：
 - 一件事 = 一条对话链（接力的算同一件）；这周里你在它里面说过话就算这周的一件。
 - 花了多少 = 每轮记的 API 标价折算金额 × 换算比例（usage.rate：1 美元约等于周额度百分之几）。只有 Claude 有金额，GPT 只计轮数。
-- 返工 = 你这句话是在说上一轮没做对、没做到、做坏了、要改回或重做（DeepSeek 判一次，结果缓存在 value_labels.json）。
+- 返工 = 你这句话是在说上一轮没做对、没做到、做坏了、要改回或重做（Luna 判一次，结果缓存在 value_labels.json）。
   试课反馈也让它判：同一屏这周之前反馈过的会告诉它，但对同一屏提新的修改想法不算返工。
 - 白干 = 出错、被你停下的轮次（撞额度停下的不算：恢复后接着做）；接力写交接说明算“接力开销”，单列。
-- 判不了的（没有 DeepSeek 密钥、调用失败）记为“未判”，不算返工，表里写明有几条。
+- 判不了的（Codex 不可用、调用超时）记为“未判”，不算返工，表里写明有几条。
 """
 from __future__ import annotations
 
@@ -244,13 +244,11 @@ def build(data_dir: Path, sessions: dict, snaps: list, spend=None, ask=None, now
     return out
 
 
-def deepseek_ask():
-    """有 DeepSeek 密钥就返回 ask(system, user)；没有返回 None（全记未判）。"""
-    from . import deepseek_api
-    key = deepseek_api.key()
-    if not key:
-        return None
-    return lambda system, user: deepseek_api.chat(system, user, key, timeout=20, temperature=0, max_tokens=8, purpose="value_report")
+def luna_ask(system: str, user: str) -> str:
+    """供周报脚本和后台工作线程同步调用。"""
+    import asyncio
+    from . import helpers
+    return asyncio.run(helpers.luna_text(system, user, timeout=30, purpose='value_report'))
 
 
 def markdown(reps: list[dict], now: float | None = None) -> str:

@@ -96,8 +96,10 @@ def limits_from(r: dict) -> dict:
 
 class CodexConn:
     def __init__(self, cwd: str, on_event: Callable[[str, dict], Awaitable[None] | None],
-                 on_request: Callable[[str, dict], Awaitable[dict]] | None = None, tools: list[dict] | None = None):
+                 on_request: Callable[[str, dict], Awaitable[dict]] | None = None, tools: list[dict] | None = None,
+                 *, blocked_prefixes: tuple[str, ...] = ()):
         self.cwd = cwd
+        self.blocked_prefixes = blocked_prefixes
         self.tools = tools or []   # 交给 Codex 的自定义工具（dynamicTools，实验接口）；调用时走 item/tool/call 反过来问
         self.on_event = on_event
         self.on_request = on_request  # Codex 反过来问（跑命令要不要批准之类）：返回要回给它的结果
@@ -124,7 +126,7 @@ class CodexConn:
         self._reader = self._spawn(self._read())
         self._spawn(self._drain())
         init = {"clientInfo": {"name": "anzhuo", "version": "1"}}
-        if self.tools:   # 自定义工具是实验接口，要先声明
+        if self.tools or self.blocked_prefixes:   # 自定义工具和权限配置回执需要实验接口
             init["capabilities"] = {"experimentalApi": True}
         await self.request("initialize", init)
         await self._send({"jsonrpc": "2.0", "method": "initialized"})
@@ -210,19 +212,47 @@ class CodexConn:
         # untrusted：除了只读的命令，跑之前都来问一声 —— 远窗自动放行，只把危险的（删、推、改库……）交给你点头
         common = {"cwd": self.cwd, "sandbox": "workspace-write", "approvalPolicy": "untrusted",
                   "config": {"sandbox_workspace_write": {"network_access": True}}, **({"model": model} if model else {})}
+        self._protect_directories(common)
         if thread_id:
             r = await self.request("thread/resume", {"threadId": thread_id, **common})
         else:
             r = await self.request("thread/start", {**common, "developerInstructions": instructions,
                                                     **({"dynamicTools": self.tools} if self.tools else {})})
+        self._verify_protection(r)
         self.thread_id = (r.get("thread") or {}).get("id") or thread_id or ""
         self.model = str(r.get("model") or "")
         return self.thread_id
 
+    def _protect_directories(self, params: dict) -> None:
+        if not self.blocked_prefixes:
+            return
+        from glob import escape
+        filesystem = {":root": "read", ":workspace_roots": "write", ":tmpdir": "write", ":slash_tmp": "write"}
+        for name in self.blocked_prefixes:
+            pattern = "/**/" + escape(name) + "*"
+            filesystem.update({pattern: "deny", pattern + "/**": "deny"})
+        params.pop("sandbox", None)
+        from .helpers import isolated_config
+        isolated = isolated_config()
+        # 外部 MCP 与插件工具可能在文件系统沙箱外运行。
+        params["config"].update(mcp_servers=isolated.get("mcp_servers", {}),
+                                features={k: False for k in ("plugins", "apps", "multi_agent", "computer_use", "browser_use")},
+                                agents={"enabled": False})
+        params["config"].pop("sandbox_workspace_write", None)
+        params["config"].update(default_permissions="luna", permissions={"luna": {
+            "filesystem": filesystem, "network": {"enabled": True}}})
+
+    def _verify_protection(self, response: dict) -> None:
+        if self.blocked_prefixes and (response.get("activePermissionProfile") or {}).get("id") != "luna":
+            raise CodexError("Codex 未确认目录保护配置，已停止本轮")
+
     async def fork_thread(self, thread_id: str, last_turn_id: str) -> str:
-        r = await self.request("thread/fork", {"threadId": thread_id, "lastTurnId": last_turn_id,
+        params = {"threadId": thread_id, "lastTurnId": last_turn_id,
             "cwd": self.cwd, "sandbox": "workspace-write", "approvalPolicy": "untrusted",
-            "config": {"sandbox_workspace_write": {"network_access": True}}})
+            "config": {"sandbox_workspace_write": {"network_access": True}}}
+        self._protect_directories(params)
+        r = await self.request("thread/fork", params)
+        self._verify_protection(r)
         tid = (r.get("thread") or {}).get("id")
         if not tid or tid == thread_id:
             raise CodexError("分叉没有返回新的对话编号")

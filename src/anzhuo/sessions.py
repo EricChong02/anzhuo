@@ -82,6 +82,16 @@ class Session:
     relay_pending: dict = field(default_factory=dict)  # 接力前尚待回答的问题及原文
     relay_note: str = ""  # 接力过来的交接说明（第一句话前给你看；随第一句话交给它）
 
+    luna_handoff_pending: bool = False
+
+    def __post_init__(self):
+        if self.engine == "deepseek" or self.engine == "codex" and (self.model or "").startswith("deepseek"):
+            self.engine, self.model = "codex", engines.LUNA.key
+            self.luna_handoff_pending = True
+            self.context_pct = self.context_tokens = None
+            self.rewind_at = self.rewind_note = ""
+            self.forking = False
+
     @property
     def label(self) -> str:
         return f"#{self.num} {self.name}"
@@ -194,7 +204,6 @@ class Runner:
         self.waiting: set[int] = set()   # 已经从队列里取出、在等并行名额的对话（也算在忙）
         self.dropped: set[int] = set()   # 等名额时被叫停的：拿到名额也不做了
         self.finishing: set[int] = set()   # 这一轮刚做完、结果还在处理的（也算在忙）
-        self.auto_title = False   # 头一轮做完自动起短名字（app 里打开；测试里不调模型）
 
     @property
     def default_effort(self) -> str:
@@ -431,7 +440,7 @@ class Runner:
                     except Exception:  # noqa: BLE001 - 记不上消耗不影响报告
                         log.exception("记消耗失败")
                 job.finished = True
-                if self.auto_title and not (s.renamed or s.titled or turn.is_error or job.text == COMPACT):
+                if self.cfg.auto_title and not (s.renamed or s.titled or turn.is_error or job.text == COMPACT):
                     self._bg(self._auto_title(s, job.text, turn.final_text))
                 await self.on_done(s, turn)
             finally:
@@ -448,6 +457,8 @@ class Runner:
     async def title_all(self, records_dir: Path) -> None:
         """还没起过短名字的对话（你手动改过名的除外）一个个补上：按它最近一轮你说的话和回复起。启动时跑一次。"""
         for s in list(self.registry.sessions.values()):
+            if not self.cfg.auto_title:
+                break
             from .naming import valid
             if s.renamed or (s.titled and valid(s.name)) or s.status in ("running", "queued"):
                 continue   # 早先起的长名字、起坏了的（“Here's a tit”“大会话名字：…”）也重起一次
@@ -463,8 +474,8 @@ class Runner:
     async def _auto_title(self, s: Session, asked: str, answer: str) -> None:
         """头一轮做完，按“你要做的事 + 它的回复”起个短名字（原来是你第一句话的开头，长、看不出在做什么）。"""
         from .naming import short_title
-        if s.root or engines.DEEPSEEK.refuses(self.cfg, [s.cwd, *s.add_dirs]):
-            return  # 受限账号和禁区资料不因辅助起名而发给 DeepSeek
+        if not self.cfg.auto_title or s.root or engines.LUNA.refuses(self.cfg, [s.cwd, *s.add_dirs]):
+            return  # 受限账号和禁区资料不因辅助起名而发给 Luna
         if (t := await short_title(asked, answer)) and not s.renamed:
             s.name, s.titled = t, True
             self.registry.save()
@@ -497,7 +508,7 @@ class Runner:
             log.debug("查额度失败", exc_info=True)
 
     async def _delegate_code(self, s: Session, turn: Turn, args: dict) -> dict:
-        if s.root or s.engine not in ('claude', 'deepseek') or turn.interrupted:
+        if s.root or s.engine != 'claude' or turn.interrupted:
             return {'state': 'skipped', 'error': '当前对话不能委派代码'}
         from .code_delegate import CodeDelegator
         if not hasattr(self, 'code_delegate'):

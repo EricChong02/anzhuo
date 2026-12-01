@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import codex as codex_conn
+from ..helpers import LUNA_MODEL
 from ..cards import step_label
 from ..checkpoints import Checkpoints
 from ..report import brief
@@ -78,6 +79,9 @@ class CodexEngine(Engine):
         只能写对话所在的文件夹（workspace-write，可联网）。"""
         if not s.model:
             s.model = self.DEFAULT_MODEL
+        protected = tuple(n for n in (getattr(runner.cfg, "deepseek_block", []) or []) if n) if s.model == LUNA_MODEL else ()
+        if protected and (hit := LunaEngine().refuses(runner.cfg, [s.cwd, *s.add_dirs, *job.images])):
+            raise ValueError(f"工作目录或附件位于“{hit}”，无法交给 GPT-6 Luna")
         await check_folders(s)
         checkpoints = Checkpoints(runner.registry.path.parent / "checkpoints")
         if job.text != COMPACT:
@@ -151,6 +155,15 @@ class CodexEngine(Engine):
                     turn.error = msg[:300]
 
         async def on_request(method: str, prm: dict) -> dict | None:
+            if protected and any(n in json.dumps(prm, ensure_ascii=False) for n in protected):
+                if method == "item/tool/call":
+                    return {"success": False, "contentItems": [{"type": "inputText", "text": "目录访问受限"}]}
+                return {"decision": "denied" if method in ("execCommandApproval", "applyPatchApproval") else "decline"}
+            if protected:
+                if method in ("execCommandApproval", "applyPatchApproval"):
+                    return {"decision": "denied"}
+                if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
+                    return {"decision": "decline"}
             if method in COMMAND_APPROVALS:
                 return await approve_command(runner, s, turn, method, prm)
             if method == "item/fileChange/requestApproval":
@@ -175,7 +188,10 @@ class CodexEngine(Engine):
         handlers = {t.name: t.handler for t in rl.get("tools") or []}
         specs = [{"type": "function", "name": t.name, "description": t.description, "inputSchema": t.input_schema}
                  for t in rl.get("tools") or []]
-        conn = codex_conn.CodexConn(s.cwd, on_event, on_request, **({"tools": specs} if specs else {}))   # 没有工具时调用和原来一样
+        options = {"tools": specs} if specs else {}
+        if protected:
+            options["blocked_prefixes"] = protected
+        conn = codex_conn.CodexConn(s.cwd, on_event, on_request, **options)
         runner.live[s.num] = conn
         turn.model = "GPT（Codex）"
         turn.timeline.append({"t": time.time(), "kind": "you", "text": (job.text or "（见图）"),
@@ -194,7 +210,7 @@ class CodexEngine(Engine):
                 s.context_pct = s.context_tokens = None
                 runner.registry.save()
             else:
-                s.codex_id = await conn.open_thread(s.codex_id, codex_instructions(runner.language, runner.extra_instructions) + rl.get("append", ""),
+                s.codex_id = await conn.open_thread(s.codex_id, codex_instructions(runner.language, runner.extra_instructions) + "\n" + rl.get("append", ""),
                                                     s.model or None)
             turn.model = f"GPT（{conn.model}）" if conn.model else turn.model
             if job.text == COMPACT:   # 压缩上下文
@@ -206,7 +222,18 @@ class CodexEngine(Engine):
                 if before is not None:
                     s.context_pct = turn.context_pct = s.context_tokens = None   # 压完的用量等下一轮再报
             else:
-                turn.codex_turn_id = await conn.start_turn(job.text, job.images, effort, s.model or None)
+                text = job.text
+                if s.luna_handoff_pending:
+                    from .. import relay
+                    records = []
+                    for path in sorted((runner.registry.path.parent / "turns").glob(f"{s.num}-*.json"))[-6:]:
+                        try:
+                            records.append(json.loads(path.read_text()))
+                        except (ValueError, OSError):
+                            continue
+                    context = relay.handoff(s, records) + "\n" + s.last_summary
+                    text = "历史对话参考资料：\n" + context + "\n\n用户这次说：\n" + job.text
+                turn.codex_turn_id = await conn.start_turn(text, job.images, effort, s.model or None)
                 await conn.done.wait()
                 # Codex 没有 Stop 钩子：做完再看一眼（unfinished），该汇报没汇报就接着补一轮；回复仍用补之前那段
                 if conn.turn_status == "completed" and not turn.interrupted and (why := self.unfinished(runner, s, turn, False)):
@@ -237,6 +264,8 @@ class CodexEngine(Engine):
         elif not conn.turn_status and not turn.is_error and not turn.interrupted:
             turn.is_error = True
             turn.error = ("Codex 中途退出了：" + conn.stderr_tail())[:300]
+        if s.luna_handoff_pending and job.text != COMPACT and conn.turn_status == 'completed' and not turn.interrupted and not turn.is_error:
+            s.luna_handoff_pending = False
         turn.partial = ""
         if job.text != COMPACT:
             turn.final_text = '\n\n'.join(finals) if finals else (texts[-1] if texts else "")
@@ -244,3 +273,17 @@ class CodexEngine(Engine):
         turn.images += imgs
         turn.files += files
         turn.effort = effort
+
+
+class LunaEngine(CodexEngine):
+    """固定型号的 Codex 入口，与其它 GPT 型号共用登录和额度。"""
+    key, label = LUNA_MODEL, "GPT-6 Luna"
+    has_quota = False  # Codex 引擎已经查询同一份额度
+
+    def models(self):
+        return [self.key], self.key
+
+    def refuses(self, cfg, paths):
+        prefixes = getattr(cfg, "deepseek_block", []) or []
+        return next((name for path in paths for part in Path(path).expanduser().resolve().parts
+                     for name in prefixes if name and part.startswith(name)), "")
