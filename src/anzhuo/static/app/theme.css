@@ -620,3 +620,5 @@ html,body{background:var(--sky) var(--sky-top);background-attachment:fixed}
 .stream-reconnecting #list .item:is(.running,.queued,.awaiting) .st>.sx,
 .stream-reconnecting #list .item:is(.running,.queued,.awaiting) .st>.elapsed{display:none}
 .stream-reconnecting #list .item:is(.running,.queued,.awaiting) .st::after{content:"正在重连…"}
+
+.opt .option-reason{display:block;margin-top:3px;font-size:var(--t1);font-weight:400;color:var(--mute)}

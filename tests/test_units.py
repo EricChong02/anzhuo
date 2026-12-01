@@ -547,3 +547,19 @@ def test_fable_52_list_cost_cache_and_fast_mode():
     assert cost('claude-fable-5-2', usage) == pytest.approx(74.2)
     assert cost('claude-fable-5-2', dict(usage, speed='fast')) == pytest.approx(148.4)
     assert cost('claude-fable-5-1', usage) == pytest.approx(92.75)
+
+def test_reply_buttons_use_choices_and_explicit_next_actions():
+    from anzhuo.cards import parse_decision, suggested_reply
+    from anzhuo.intent import asks_user, awaiting_kind
+
+    numbered = "要改哪一处？选哪个？\n1. 只修当前对话\n2. 同步修所有对话\n推荐：1，先验证效果。"
+    decision = parse_decision(numbered, loose=True)
+    assert decision.options == [('1', '只修当前对话'), ('2', '同步修所有对话')]
+    assert (decision.recommend, decision.reason) == ('1', '先验证效果。')
+    assert parse_decision("1. 只修当前对话\n2. 同步修所有对话\n你选哪一种？", loose=True).options == decision.options
+    assert asks_user(numbered) and awaiting_kind(numbered) == 'decide'
+    assert parse_decision("已完成两步：\n1. 查日志\n2. 跑测试", loose=True) is None
+    assert parse_decision("示例：\n```text\n要你定：选哪个？\n1. 一\n2. 二\n```", loose=True) is None
+    assert suggested_reply("查完了。\n可选下一步：查看失败步骤\n交给你：/tmp/test.pdf") == '查看失败步骤'
+    assert suggested_reply("要不要我帮你查看失败步骤？") == '查看失败步骤'
+    assert suggested_reply("已完成。") == ""

@@ -82,44 +82,90 @@ class Decision:
     question: str
     options: list[tuple[str, str]]  # (字母, 选项说明)
     recommend: str | None = None
+    reason: str = ""
 
 
-_OPTION = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?(?:方案|选项)?\s*([A-D])\s*(?:\*\*)?\s*[.．、:：)）]\s*(?:\*\*)?\s*(.+)$")
-_RECOMMEND = re.compile(r"推荐[^A-D\n]{0,6}([A-D])")
+_OPTION = re.compile(r"^\s*(?:\|\s*)?(?:[-*]\s*)?(?:方案|选项)?\s*([A-D1-4])\s*(?:[.．、:：)）]|\|)\s*(.+)$")
+_RECOMMEND = re.compile(r"(?:我推荐|推荐)(?:选|方案|选项|\s|[：:])*([A-D1-4])(?:[，,：:。 .、]\s*)?(.*)$")
+_CHOICE_QUESTION = re.compile(r"要你定|选哪|选一[个项种]|选其一|二选一|哪(?:个|种|项|套|条|一).*?[？?]")
 
 
-_TABLE_OPTION = re.compile(r"^\s*\|\s*(?:\*\*)?(?:方案|选项)?\s*([A-D])\s*[.．、:：)）]\s*(?:\*\*)?\s*([^|]+)")
+def reply_lines(text: str) -> list[str]:
+    """只取正文，代码块里的示例不作为可点回复。"""
+    lines = []
+    fence = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if fence:
+            if line.startswith(fence):
+                fence = ""
+        elif match := re.match(r"^(\x60{3,}|~{3,})", line):
+            fence = match[1]
+        else:
+            lines.append(line.replace("**", "").strip())
+    return lines
 
 
 def parse_decision(text: str, loose: bool = False) -> Decision | None:
-    """从“要你定：……”的回复里拆出问题、选项、推荐；少于两个选项就不做按钮。
-    loose=True（网页对话框用）：没写“要你定”、选项写在表格里也认，问题取最后一句问话。"""
-    if "要你定" not in text[:300]:
-        if not loose:
-            return None
-        options = []
-        for line in text.splitlines():
-            if (m := _TABLE_OPTION.match(line) or _OPTION.match(line)) and m.group(1) not in [o[0] for o in options]:
-                options.append((m.group(1), m.group(2).strip().strip("*").strip()))
-        if len(options) < 2:
-            return None
-        asks = [ln.strip(" *#") for ln in text.splitlines() if ln.strip(" *").endswith(("？", "?"))]   # “**Q8/12：……？**”这种问句结尾带粗体符号
-        rec = _RECOMMEND.search(text)
-        recommend = rec.group(1) if rec and rec.group(1) in [o[0] for o in options] else None
-        return Decision(_short(asks[-1] if asks else "选哪个？", 60), options[:4], recommend)
-    after = text[text.index("要你定"):]
-    question = re.sub(r"^要你定[\*：:\s]*", "", after.splitlines()[0]).strip(" *") or "要你定"
-    options: list[tuple[str, str]] = []
-    for line in after.splitlines()[1:]:
-        if m := _OPTION.match(line):
-            letter, desc = m.group(1), m.group(2).strip().strip("*").strip()
-            if letter not in [o[0] for o in options]:
-                options.append((letter, desc))
+    lines = reply_lines(text)
+    marker = next((i for i, line in enumerate(lines) if line.lstrip("# ").startswith("要你定")), None)
+    if marker is None and not loose:
+        return None
+    if marker is not None:
+        lines = lines[marker:]
+    question = next((line for line in reversed(lines) if _CHOICE_QUESTION.search(line)
+                     and not _OPTION.match(line)), "")
+    options = {}
+    rec = None
+    # 问题也可能写在列表后面。只接受与选择问句相邻的编号项。
+    before_question = set()
+    in_choices = False
+    for i in range(len(lines) - 1, -1, -1):
+        line = lines[i]
+        if not line or _RECOMMEND.fullmatch(line):
+            continue
+        if _OPTION.match(line):
+            if in_choices:
+                before_question.add(i)
+        else:
+            in_choices = bool(_CHOICE_QUESTION.search(line))
+
+    numeric_choices = False
+    for i, line in enumerate(lines):
+        if not line:
+            continue
+        if _CHOICE_QUESTION.search(line) and not _OPTION.match(line):
+            numeric_choices = True
+            continue
+        if match := _OPTION.match(line):
+            key, label = match.groups()
+            if key.isdigit() and not (numeric_choices or i in before_question):
+                continue
+            options.setdefault(key, label.split("|")[0].strip() if line.startswith("|") else label.strip())
+        elif match := _RECOMMEND.fullmatch(line):
+            rec = match
+        else:
+            numeric_choices = False
     if len(options) < 2:
         return None
-    rec = _RECOMMEND.search(after)
-    recommend = rec.group(1) if rec and rec.group(1) in [o[0] for o in options] else None
-    return Decision(_short(question, 60), options[:4], recommend)
+    if not question:
+        question = next((line for line in reversed(lines) if line.endswith(("？", "?"))), "选哪个？")
+    question = re.sub(r"^[#\s]*要你定[：:\s]*", "", question) or "选哪个？"
+    shown = list(options.items())[:4]
+    recommended = rec is not None and rec[1] in dict(shown)
+    return Decision(_short(question, 60), shown, rec[1] if recommended else None,
+                    rec[2].strip() if recommended else "")
+
+
+def suggested_reply(text: str) -> str:
+    """只提取回复末尾明确给用户的下一步，允许交付路径跟在后面。"""
+    lines = [line for line in reply_lines(text) if line and not line.startswith("交给你：")]
+    if not lines:
+        return ""
+    match = re.fullmatch(
+        r"(?:可选下一步[：:]\s*|(?:要不要|是否需要)我(?:再|帮你)?|如果(?:你愿意|需要)[，,]我可以(?:再|帮你)?)"
+        r"([^。！？?\n]{2,60})[？?。]?", lines[-1])
+    return match[1].strip() if match else ""
 
 
 def decision_data(label: str, d: Decision, picked: str | None = None) -> dict:

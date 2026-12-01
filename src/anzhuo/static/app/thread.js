@@ -128,7 +128,7 @@ function renderThread(d) {
       ${(d.relay_targets || []).length ? `<div class="lw">不想等：换一家接着做，远窗把这边的记录整理成交接材料带过去。</div>` : ''}
       <div class="lb">${(d.relay_targets || []).map(a => relayAlt(a, `换 ${a.label} 接着做`, 'pill on')).join('')}<button class="pill" id="autoRes">${d.limit.auto ? '别自动接' : '恢复后自动接着做'}</button></div></div>`;
   if (d.decision) h += `<div class="ask">${d.decision.options.map(([k, v]) =>
-      `<button class="opt ${k === d.decision.recommend ? 'rec' : ''}" data-k="${k}" data-v="${esc(v)}"><span class="k">${k}</span><span class="v">${esc(v)}</span>${k === d.decision.recommend ? '<span class="tag">推荐</span>' : ''}</button>`).join('')}</div>`;
+      `<button class="opt ${k === d.decision.recommend ? 'rec' : ''}" data-k="${k}" data-v="${esc(v)}"><span class="k">${k}</span><span class="v">${esc(v)}${k === d.decision.recommend && d.decision.reason ? `<small class="option-reason">${esc(d.decision.reason)}</small>` : ''}</span>${k === d.decision.recommend ? '<span class="tag">推荐</span>' : ''}</button>`).join('')}</div>`;
   setTimeout(showPartial);
   const pos = {};
   document.querySelectorAll('.live .plist[data-pid]').forEach(x => { pos[x.dataset.pid] = {top: x.scrollTop, end: x.dataset.reading !== '1' && scrollGap(x) < 4, reading: x.dataset.reading}; });
@@ -193,6 +193,7 @@ function renderThread(d) {
   // 按它最后说的给几个最可能的回答：批准编辑、是 / 不是、好的 / 按推荐、做完顺口的建议、停了或出错了就“继续”
   const quick = d.live || d.decision || d.limit ? []
     : approve.length ? [[`批准（${approve.length} 处）`, approve.join('\n')], ['先不改', '先不改']]
+    : d.suggested_reply && (!d.awaiting || d.awaiting_kind === 'suggest') ? [[d.suggested_reply, d.suggested_reply, true]]
     : d.awaiting_kind === 'suggest' ? [['好，做吧', '好，做吧'], ['不用了', '不用了']]
     : d.awaiting && yesNo ? [['是', '是'], ['不是', '不是'], ['先不做', '先不做']]
     : d.awaiting ? [['好的', '好的'], ['就按你推荐的', '就按你推荐的'], ['先不做', '先不做']]
@@ -203,7 +204,15 @@ function renderThread(d) {
   const dm = q.querySelector('[data-dismiss]');
   if (dm) dm.onclick = async () => { q.hidden = true; if (await manage(d.num, 'dismiss')) { lastKey = ''; loadThread(); } };
   q.querySelectorAll('button[data-i]').forEach(b => {
-    const text = quick[+b.dataset.i][1];
+    const [, text, draft] = quick[+b.dataset.i];
+    if (draft) {
+      b.onclick = () => {
+        const ta = $('#ta');
+        if (!ta.value.split('\n').includes(text)) ta.value += (ta.value ? '\n' : '') + text;
+        ta.oninput(); ta.focus();
+      };
+      return;
+    }
     let timer = 0, longed = false;
     const fill = () => { longed = true; const ta = $('#ta'); ta.value = text; ta.oninput(); ta.focus(); };
     b.addEventListener('touchstart', () => { longed = false; timer = setTimeout(fill, 450); }, {passive: true});

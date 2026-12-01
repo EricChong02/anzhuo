@@ -34,7 +34,7 @@ const threadCache = new Map();
 try { for (const [n, v] of JSON.parse(localStorage.getItem('threads') || '[]')) threadCache.set(n, v); } catch (e) {}
 function cacheThread(d) {
   threadCache.delete(d.num);
-  threadCache.set(d.num, JSON.stringify({...d, live: null, decision: null}));   // 进行中、等你定这些只认新鲜的
+  threadCache.set(d.num, JSON.stringify({...d, live: null, decision: null, suggested_reply: ""}));   // 进行中、等你定这些只认新鲜的
   while (threadCache.size > 8) threadCache.delete(threadCache.keys().next().value);
   clearTimeout(cacheThread.t);
   cacheThread.t = setTimeout(saveThreads, 1500);

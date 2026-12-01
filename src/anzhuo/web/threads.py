@@ -15,7 +15,7 @@ from aiohttp import web
 from .. import engines, thread, translate
 from ..cleanup import attachment_expired
 from ..sessions import COMPACT
-from ..cards import parse_decision
+from ..cards import parse_decision, suggested_reply
 from ..engines.claude import NOISE
 from ..folders import display
 from ..report import EFFORT_CN, live_agents
@@ -364,7 +364,7 @@ class ThreadsMixin:
         if not last and not any(it["who"] == "you" and not it.get("historical") for it in items):
             last = s.relay_pending.get("text", "")
         d = parse_decision(last, loose=True) if s.awaiting and not turn else None
-        decision = {"question": d.question, "options": d.options, "recommend": d.recommend} if d else None
+        decision = {"question": d.question, "options": d.options, "recommend": d.recommend, "reason": d.reason} if d else None
         recs = self._records(num)
         mid = (turn.model if turn and turn.model else "") or (recs[-1].get("model") if recs else "") or s.model or ""
         eff = s.effort or b.runner.default_effort
@@ -395,6 +395,8 @@ class ThreadsMixin:
         return web.json_response({"num": num, "name": chain[0].name, "cwd": display(Path(s.cwd)), "items": items,
                                   "live": live, "queue": queue, "awaiting": "" if turn else s.awaiting,
                                   "awaiting_kind": "" if turn else s.awaiting_kind, "decision": decision, "usage": usage,
+                                  "suggested_reply": suggested_reply(last) if not relay_busy and not d and items
+                                  and items[-1]["who"] == "claude" and not items[-1].get("historical") else "",
                                   "limit": limit, "engine": s.engine, "ext": self._ext_data("thread_extra", s), "relay_to": s.relay_to or None,
                                   "can_relay": bool(s.claude_id or s.codex_id) and not s.relay_to and not relay_busy and not relaying,
                                   "relay_targets": targets,

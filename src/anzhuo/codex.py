@@ -214,7 +214,7 @@ class CodexConn:
                   "config": {"sandbox_workspace_write": {"network_access": True}}, **({"model": model} if model else {})}
         self._protect_directories(common)
         if thread_id:
-            r = await self.request("thread/resume", {"threadId": thread_id, **common})
+            r = await self.request("thread/resume", {"threadId": thread_id, **common, "developerInstructions": instructions})
         else:
             r = await self.request("thread/start", {**common, "developerInstructions": instructions,
                                                     **({"dynamicTools": self.tools} if self.tools else {})})

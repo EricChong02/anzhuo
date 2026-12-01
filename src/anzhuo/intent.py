@@ -8,12 +8,12 @@ from datetime import datetime
 from pathlib import Path
 
 from . import engines, report
+from .cards import parse_decision
 from .engines import EFFORTS, MODELS
 
 
 _REPLY = re.compile(r"(好的?|好吧|行|可以|对|是的?|嗯+|ok|OK|继续|接着|就这样|选?[A-Da-d1-9]|再.{0,6}一点|为什么|然后呢|还有呢)[。！!？?…，,]*")
 _CHOICE = re.compile(r"(就|那就)?(按|选|用|要)?\s*(方案)?\s*[A-Da-d]\s*(方案)?\s*(来做|来|吧|就行|好了|可以)?[。！!…，,]*")
-_OPTIONS = re.compile(r"^\s*(?:\|\s*)?(?:[-*]\s*)?(?:\*\*)?(?:方案|选项)?\s*[A-D]\s*(?:\*\*)?\s*[.．、:：)）]", re.M)
 
 
 def asks_user(text: str) -> str:
@@ -22,7 +22,7 @@ def asks_user(text: str) -> str:
     if not body:
         return ""
     last = [ln.strip(" *#") for ln in body.splitlines() if ln.strip()][-1]
-    if report.needs_decision(body) or len(_OPTIONS.findall(body)) >= 2 or last.endswith(("？", "?")):
+    if report.needs_decision(body) or parse_decision(body, loose=True) or last.endswith(("？", "?")):
         return report.brief(last if last.endswith(("？", "?")) else body, 40)
     return ""
 
@@ -37,7 +37,7 @@ def awaiting_kind(text: str) -> str:
     body = text.strip()
     if not body:
         return ""
-    if report.needs_decision(body) or len(_OPTIONS.findall(body)) >= 2 or _APPROVE in body:
+    if report.needs_decision(body) or parse_decision(body, loose=True) or _APPROVE in body:
         return "decide"
     lines = [ln.strip(" *#") for ln in body.splitlines() if ln.strip()]
     if not lines[-1].endswith(("？", "?")):
