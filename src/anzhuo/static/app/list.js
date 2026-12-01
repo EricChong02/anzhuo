@@ -27,7 +27,7 @@ async function organizeTasks(force = false) {
   } catch (_) { if (force) toast('整理暂未完成，请稍后重试'); }
   finally { taskGrouping = false; await loadSessions(); }
 }
-// 侧栏分两块：现在（要你看 / 在做 / 刚做完的，按急缓排）、任务（其余按任务收起来）
+// 侧栏分为置顶、现在（要你看 / 在做 / 刚做完的，按急缓排）、任务（其余按任务收起来）
 // 平时的对话一行：名字左、时间右；有状态（在做、等你、出错、做完了）才多一行说明
 const ROW_STATE = s => ['running', 'queued', 'awaiting', 'error', 'paused'].includes(s.status) ? statusText(s) : s.suggest ? '有建议' : s.unread ? '做完了' : '';
 const NOW = s => ['awaiting', 'error', 'running', 'queued', 'paused'].includes(s.status) || s.unread || s.suggest;
@@ -40,23 +40,26 @@ function sideRow(s) {
 function renderSide() {
   XE.emit('side', {query});
   if (query) return renderSearch();
-  const prefs = groupPreferences(), buckets = new Map(), now = [];
+  const prefs = groupPreferences(), buckets = new Map(), pinned = [], now = [];
   for (const s of sessions) {
-    if (NOW(s)) now.push(s);
+    if (s.pinned) pinned.push(s);
+    else if (NOW(s)) now.push(s);
     else {
       const name = s.task_group || '待整理';
       if (!buckets.has(name)) buckets.set(name, []);
       buckets.get(name).push(s);
     }
   }
+  pinned.sort((a, b) => b.updated - a.updated);
   now.sort((a, b) => RANK(a) - RANK(b) || b.updated - a.updated);
   const groups = [...buckets].sort((a, b) => Math.max(...b[1].map(s => s.updated)) - Math.max(...a[1].map(s => s.updated)));
   const group = ([name, xs]) => {
     const open = prefs[name] ?? xs.some(s => s.num === sel);
-    xs.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated);
+    xs.sort((a, b) => b.updated - a.updated);
     return `<details class="task-group" data-group="${esc(name)}" ${open ? 'open' : ''}><summary>${ICON.chev}<b>${esc(name)}</b><small>${xs.length}</small></summary><div class="task-rows">${xs.map(sideRow).join('')}</div></details>`;
   };
-  const html = (now.length ? `<div class="label">现在</div>${now.map(sideRow).join('')}` : '')
+  const html = (pinned.length ? `<div class="label">置顶</div>${pinned.map(sideRow).join('')}` : '')
+    + (now.length ? `<div class="label">现在</div>${now.map(sideRow).join('')}` : '')
     + (groups.length ? `<div class="label">${taskGrouping ? '任务 · 正在整理…' : '任务'}</div>${groups.map(group).join('')}` : '');
   $('#list').innerHTML = html || `<div class="note" style="padding:10px">还没有对话</div>`;
   document.querySelectorAll('.task-group').forEach(el => el.ontoggle = () => {
@@ -214,13 +217,17 @@ async function scheduleForm(task = {}) {
 function rowMenu(num) {
   const s = sessions.find(x => x.num === num); if (!s) return;
   const el = sheet(`<div class="t">${esc(s.name)}</div>
+    <button data-a="pin"><svg viewBox="0 0 24 24" style="width:18px;height:18px" aria-hidden="true"><path d="m15 3 6 6-3 1-4 4v3l-7-7h3l4-4zM10 14l-6 6"/></svg>${s.pinned ? '取消置顶' : '置顶'}</button>
     <button data-a="rename"><svg viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>改名</button>
     <button data-a="task_group">${ICON.list}移到任务分组</button>
     ${['awaiting', 'error'].includes(s.status) && !(s.detail || '').startsWith('等你确认') ? `<button data-a="dismiss"><svg viewBox="0 0 24 24" style="width:18px;height:18px"><path d="m6 6 12 12M18 6 6 18"/></svg>不用回答了（清掉这个状态）</button>` : ''}
     <div class="sep"></div><button class="del" data-a="del"><svg viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>删除</button>`);
   el.querySelectorAll('button').forEach(b => b.onclick = async () => {
     const a = b.dataset.a;
-    if (a === 'rename') {
+    if (a === 'pin') {
+      el.remove();
+      await manage(num, 'pin', !s.pinned);
+    } else if (a === 'rename') {
       el.querySelector('.box').innerHTML = `<div class="t">改名</div><input id="rn" value="${esc(s.name)}" maxlength="40" enterkeyhint="done"><button class="on" id="rok">好</button>`;
       const inp = el.querySelector('#rn'); inp.focus(); inp.select();
       const ok = async () => { const v = inp.value.trim(); if (!v) return; el.remove(); manage(num, 'rename', v); };
