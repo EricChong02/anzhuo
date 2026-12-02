@@ -721,6 +721,47 @@ def test_notify_routing(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def test_web_push_does_not_block_next_turn(tmp_path, monkeypatch):
+    from anzhuo.sessions import Job, Session
+
+    async def go():
+        b = Bridge(Config(web_base="https://xe.example"), FakeDT(), data_dir=tmp_path)
+        push_started = asyncio.Event()
+        release_push = asyncio.Event()
+        texts = []
+
+        async def fake_push(*args, **kwargs):
+            push_started.set()
+            await release_push.wait()
+            return 1
+
+        async def fake_run(s, job, turn):
+            texts.append(job.text)
+            turn.final_text = "做好了"
+
+        async def no_usage():
+            pass
+
+        monkeypatch.setattr(b.web, "notify", fake_push)
+        monkeypatch.setattr(b.runner, "_run", fake_run)
+        monkeypatch.setattr(b.runner, "refresh_usage", no_usage)
+        b.runner.auto_title = False
+        s = b.registry.add(Session(num=1, name="测试", cwd=str(tmp_path)))
+        b.runner.submit(s, Job(text="第一条", via="web"))
+        await asyncio.wait_for(push_started.wait(), 2)
+        b.runner.submit(s, Job(text="第二条", via="web"))
+        try:
+            await asyncio.wait_for(asyncio.shield(b.runner.workers[s.num]), 2)
+            assert texts == ["第一条", "第二条"]
+            assert not b.runner.busy(s.num)
+        finally:
+            release_push.set()
+            await b.runner.workers[s.num]
+            await asyncio.gather(*b.runner.tasks)
+
+    asyncio.run(go())
+
+
 def test_limit_auto_resume(tmp_path, monkeypatch):
     """撞上 5 小时额度：记下几点恢复；到点后自动说“继续”；点了“别自动接”就不说。"""
     import time

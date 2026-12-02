@@ -384,6 +384,7 @@ class ThreadsMixin:
         usage = {"model": display_model(selected) if selected else "默认模型", "effort": EFFORT_CN.get(eff, eff or "默认"),
                  "mkey": eng.key if eng.pick_model != "menu" else next((k for k in ("opus", "sonnet", "haiku", "fable") if k in pick.lower()), ""),
                  "ekey": eff or "", "has_quota": eng.has_quota,
+                 "emodel": s.model if eng.name == engines.CODEX.name else "",
                  "context": round(s.context_pct) if s.context_pct is not None else None,
                  "tokens": s.context_tokens, "relay": recommendation,
                  "compacting": b.runner.compacting(num), "busy": b.runner.busy(num)}

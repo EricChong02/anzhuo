@@ -71,7 +71,7 @@ function procHTML(list, pid, tid) {
     : e.k === 'say' ? `<div class="pi say">${ICON.say}<div class="pt md">${md(e.text)}</div></div>`
     : `<div class="pi do${e.sub ? ' sub' : ''}">${ICON.step}<span class="pt">${e.sub ? `<em class="who">${esc(e.sub)}</em>` : ''}<b>${esc(e.text)}</b>${e.detail && e.detail !== e.text ? `<code class="pd ${unclamp.has(ck(e.detail)) ? '' : 'clamp'}" data-c="${ck(e.detail)}">${esc(e.detail)}</code>` : ''}</span></div>`).join('')}${tid ? `<a class="pfull" href="/_x/t/${tid}" target="_blank">完整过程</a>` : ''}${pid === 'live' ? '<button class="pjump" type="button">↓ 回到底部</button>' : ''}</div>`;
 }
-let limitsGpt = [], hasGpt = false;
+let limitsGpt = [], hasGpt = false, codexModels = [];
 let limits = [], usageOpen = false, prevStatus = null, noticeTimer = null, noticeUntil = 0;
 
 function dismissNotice() {
@@ -185,11 +185,11 @@ function md(src) {
   src = String(src).replace(/:codex-file-citation\{[^}]*?path="([^"]+)"[^}]*\}/g, (m, p) => `（出处：${p.split('/').pop()}）`);
   const lines = esc(src).split('\n'); const out = [];
   // 很长的本机路径只显示文件名（按住或悬停看全路径），读着不被一长串目录打断
-  const short = c => /^(~|\/(Users|private|tmp|var|Volumes|opt))\/[^\s]*\/[^\s]*\/[^\s]+$/.test(c) && c.length > 32
+  const short = c => /^(~|(?:file:\/\/(?:localhost)?)?\/(Users|private|tmp|var|Volumes|opt))\/[^\s]*\/[^\s]*\/[^\s]+$/.test(c) && c.length > 32
     ? `<code title="${c}">${c.split('/').filter(Boolean).pop()}</code>` : `<code>${c}</code>`;
   const inline = t => t.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`\n]+)`/g, (m, c) => short(c))
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/g, (m, t, u) => /^\/(Users|private|tmp|var|Volumes|opt)\//.test(u)
-      ? `<b>${t}</b>` : `<a href="${u}" target="_blank">${t}</a>`);  // Mac 上的本机路径在手机上点不开，只留文字
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|file:\/\/[^)]+|\/[^)\s]*)\)/gi, (m, t, u) => /^(\/(Users|private|tmp|var|Volumes|opt)\/|file:\/\/)/i.test(u)
+      ? `<b>${t}</b>` : `<a href="${u}" target="_blank">${t}</a>`);  // Mac 上的本机路径（含 file://）在手机上点不开，只留文字
   // 按块排：段落、标题、列表、代码块、表格、引用；汇报里“要你做的：”这类开头单独成小标题
   let para = [], list = null, tbl = [], code = null, quote = [];
   const endPara = () => { if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; };

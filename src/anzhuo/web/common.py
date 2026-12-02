@@ -87,7 +87,14 @@ def _md(text: str) -> str:
     t = html.escape(text)
     t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
     t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
-    t = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', t)
+    t = re.sub(
+        r"\[([^\]]+)\]\((https?://[^)\s]+|file://[^)\n]+|/[^)\s]*)\)",
+        lambda m: f"<b>{m.group(1)}</b>"
+        if re.match(r"^(?:/(?:Users|private|tmp|var|Volumes|opt)/|file://)", m.group(2), re.I)
+        else f'<a href="{m.group(2)}">{m.group(1)}</a>',
+        t,
+        flags=re.I,
+    )
     return t
 
 

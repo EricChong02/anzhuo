@@ -6,6 +6,7 @@ import asyncio
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable
+from urllib.parse import unquote, urlsplit
 
 from ..folders import blocked, display
 
@@ -108,23 +109,48 @@ def codex_instructions(language: str = "简体中文", extra: str = "") -> str:
 IMG_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 # 回复里写成下载链接的本机文件，这几类当作要交给你的（源码、说明文档之类的链接只是出处，不发）
 GIVE_EXT = IMG_EXT + (".zip", ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".pptx", ".ppt", ".mp4", ".mov", ".mp3", ".7z", ".tar", ".gz")
-LINK = re.compile(r"\[([^\]]+)\]\((/[^)\s]+|~/[^)\s]+|[A-Za-z]:[\\/][^)\s]+)\)")
+LINK = re.compile(r"\[([^\]]+)\]\((file://[^\n)]+|/[^)\s]+|~/[^)\s]+|[A-Za-z]:[\\/][^)\s]+)\)", re.I)
+
+
+def _local_path(raw: str) -> str:
+    raw = raw.strip("`'\"")
+    if raw.lower().startswith("file://"):
+        try:
+            parsed = urlsplit(raw)
+        except ValueError:
+            return ""
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            return ""
+        path = unquote(parsed.path)
+        if re.match(r"^/[A-Za-z]:[\\/]", path):
+            path = path[1:]
+        return path
+    return raw
 
 
 def handoff(text: str, cwd: str) -> tuple[str, list[str], list[str]]:
-    """GPT 回复里要交给你的截图和文件：最后一行“交给你：路径”；它常常只写成 [下载…](/本机/路径) 链接，
+    """GPT / Gemini 回复里要交给你的截图和文件：最后一行“交给你：路径”；它们常写成 [下载…](/本机/路径 或 file:///…) 链接，
     这种链接你在手机上点不开，指向能交的文件就拿出来照常发（网页、钉钉），链接只留文字。"""
     imgs: list[str] = []
     files: list[str] = []
 
     def take(raw: str) -> bool:
-        fp = Path(raw.strip("`'\"")).expanduser()
+        local = _local_path(raw)
+        if not local:
+            return False
+        fp = Path(local).expanduser()
         if not fp.is_absolute():
             fp = Path(cwd) / fp
         if not fp.is_file() or str(fp) in imgs + files:
             return fp.is_file()
         (imgs if fp.suffix.lower() in IMG_EXT else files).append(str(fp))
         return True
+
+    def replace_link(m: re.Match[str]) -> str:
+        local = _local_path(m.group(2))
+        if local and Path(local).suffix.lower() in GIVE_EXT and take(local):
+            return f"**{m.group(1)}**"
+        return m.group(0)
 
     keep = []
     for line in text.splitlines():
@@ -134,6 +160,5 @@ def handoff(text: str, cwd: str) -> tuple[str, list[str], list[str]]:
                 if raw:
                     take(raw)
             continue
-        keep.append(LINK.sub(lambda m: f"**{m.group(1)}**" if Path(m.group(2)).suffix.lower() in GIVE_EXT and take(m.group(2))
-                             else m.group(0), line))
+        keep.append(LINK.sub(replace_link, line))
     return "\n".join(keep).strip(), imgs, files

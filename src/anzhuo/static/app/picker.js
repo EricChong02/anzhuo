@@ -15,10 +15,12 @@ function renderModel(st, onPick, isNew) {
   const el = $('#mpw'); if (!el) return;
   mpRedraw = () => renderModel(st, onPick, isNew);
   const opt = k => (modelOpts.find(m => m[0] === k) || [, ''])[1];
-  const label = k => k === 'auto' ? '自动' : (k === st.model && st.label ? st.label : opt(k) || k || '默认').replace(/^Claude /, '');
+  const label = k => k === 'auto' ? '自动' : k === 'gpt' && st.engine_model && codexModels.length ? (codexModels.find(m => m[0] === st.engine_model) || [, 'GPT'])[1] : (k === st.model && st.label ? st.label : opt(k) || k || '默认').replace(/^Claude /, '');
   const hot = ls => { const h = ls.filter(l => l.pct >= 80).sort((a, b) => b.pct - a.pct)[0]; return h ? `<span class="mh">${esc(h.name)}已用 ${h.pct}%</span>` : ''; };
   const fableUse = ls => { const l = ls.find(x => x.name === '本周 Fable'); return l && l.pct != null ? `<span class="mh${l.pct >= 80 ? '' : ' cool'}">本周已用 ${l.pct}%</span>` : ''; };
   const ok = '<svg class="ok" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10" stroke="currentColor" fill="none" stroke-width="2.2"/></svg>';
+  const gptCur = st.engine_model || (modelOpts.find(m => m[0] === 'gpt') || [])[2] || codexModels[0]?.[0];
+  const gptRows = () => (codexModels.length ? codexModels : [['', opt('gpt')]]).map(([id, t]) => `<button class="mo ${st.model === 'gpt' && (!id || id === gptCur) ? 'on' : ''}" data-m="gpt" data-em="${esc(id)}"><span class="tx"><b>${esc(t)}</b></span>${ok}</button>`).join('');
   const row = k => `<button class="mo ${k === st.model ? 'on' : ''}" data-m="${esc(k)}"><span class="tx"><b>${esc(k === 'auto' ? '自动 · 按分工表' : label(k))}${k === 'fable' ? fableUse(limits) : ''}</b></span>${ok}</button>`;
   // 别家助手（走 ACP 的 Kimi 等）：每家一组、一行；开对话时选，对话里不换
   const alt = modelOpts.map(m => m[0]).filter(k => !['opus', 'sonnet', 'haiku', 'fable', 'gpt', 'gpt-6-luna'].includes(k));
@@ -26,8 +28,8 @@ function renderModel(st, onPick, isNew) {
   const claude = modelOpts.map(m => m[0]).filter(k => !['gpt', 'gpt-6-luna'].includes(k) && !alt.includes(k));
   if (!isNew && st.model && st.model !== 'gpt' && !alt.includes(st.model) && !claude.includes(st.model)) claude.push(st.model);
   const gptChat = !isNew && st.model === 'gpt', altChat = !isNew && alt.includes(st.model);
-  const list = isNew ? (me.role === 'admin' ? row('auto') : '') + `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}${modelOpts.some(m => m[0] === 'gpt') ? `<div class="lb">GPT${hot(limitsGpt)}</div>${row('gpt')}${opt('gpt-6-luna') ? row('gpt-6-luna') : ''}` : ''}` + altRows(alt)
-    : gptChat ? `<div class="lb">GPT${hot(limitsGpt)}</div>${row('gpt')}`
+  const list = isNew ? (me.role === 'admin' ? row('auto') : '') + `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}${modelOpts.some(m => m[0] === 'gpt') ? `<div class="lb">GPT${hot(limitsGpt)}</div>${gptRows()}${!codexModels.some(m => m[0] === 'gpt-6-luna') && opt('gpt-6-luna') ? row('gpt-6-luna') : ''}` : ''}` + altRows(alt)
+    : gptChat ? `<div class="lb">GPT${hot(limitsGpt)}</div>${gptRows()}`
     : altChat ? altRows([st.model])
     : `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}`;
   const ename = (EFFORT_OPTS.find(e => e[0] === st.effort) || [, st.effort === '' ? '默认' : '中'])[1];
@@ -39,7 +41,7 @@ function renderModel(st, onPick, isNew) {
   $('#mp').onclick = e => { e.stopPropagation(); mpOpen = !mpOpen; renderModel(st, onPick, isNew); };
   el.querySelectorAll('[data-m],[data-e]').forEach(b => b.onclick = e => {
     e.stopPropagation();
-    if (b.dataset.m) { st.model = b.dataset.m; delete st.label; mpOpen = false; } else st.effort = b.dataset.e;
+    if (b.dataset.m) { st.model = b.dataset.m; delete st.label; if (b.dataset.em) st.engine_model = b.dataset.em; else delete st.engine_model; mpOpen = false; } else st.effort = b.dataset.e;
     onPick(st); renderModel(st, onPick, isNew);
   });
 }

@@ -22,7 +22,7 @@ def readable_text(text: str) -> str:
     text = re.sub(r'!\[([^\]]*)\]\([^\n)]*\)', r'\1', text)
     text = re.sub(r'\[([^\]]+)\]\([^\n)]*\)', r'\1', text)
     text = re.sub(r'https?://[^\s<>]+', '', text)
-    text = re.sub(r'(?<!\w)(?:~/|/(?:Users|private|tmp|var|home)/)[^\s，。；、）)]+', '本地文件', text)
+    text = re.sub(r'file://[^\s<>，。；、）)]+|(?<!\w)(?:~/|/(?:Users|private|tmp|var|home)/)[^\s，。；、）)]+', '本地文件', text)
     text = re.sub(r'(?m)^\s*\|?[\s:|\-]+\|\s*$', '', text)
     text = re.sub(r'(?m)^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)', '', text)
     text = re.sub(r'(?m)^\s*[-*_]{3,}\s*$', '', text)

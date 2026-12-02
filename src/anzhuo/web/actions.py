@@ -10,7 +10,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import engines
+from .. import codex as codex_conn, engines
 from ..engines import EFFORTS, MODELS
 from ..commands import Cmd
 from ..dingtalk import Incoming
@@ -158,7 +158,9 @@ class ActionsMixin:
             folder = str(cands[0])
         model, effort = self._model_effort(data)
         before = b.registry.next_num
-        await b.new_session([folder] if folder else [], text, inc, note="（网页里新开）", kind=kind, model=model, effort=effort)
+        em = str(data.get("engine_model") or "")
+        extra = {"engine_model": em} if em in codex_conn.MODELS_SEEN and model == "gpt" else {}
+        await b.new_session([folder] if folder else [], text, inc, note="（网页里新开）", kind=kind, model=model, effort=effort, **extra)
         return web.json_response({"ok": True, "num": before if b.registry.get(before) else None})
 
     async def _ext_prepare(self, data: dict, text: str) -> dict | None:
@@ -241,6 +243,9 @@ class ActionsMixin:
         if not engines.can_switch_model(s.engine, model):
             model = None   # 一个对话从头到尾用同一家：中途不在 Claude 和 GPT 之间换
         s.model = model or s.model
+        em = str(data.get("engine_model") or "")
+        if s.engine == engines.CODEX.name and em in codex_conn.MODELS_SEEN:
+            s.model = em   # GPT 对话在 Sol / Astra 之间换，下一轮起生效
         s.effort = effort or s.effort
         self.bridge.registry.save()
         self._threads.pop(s.num, None)

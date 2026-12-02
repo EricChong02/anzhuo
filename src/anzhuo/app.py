@@ -217,22 +217,29 @@ class Bridge:
         # 钉钉里说的话、或没开网页时，照旧把完整结果发回钉钉。
         viewing = self.web.enabled and self.web.watching(s.num)
         full = (turn.via == "dingtalk" or not self.web.enabled) and s.owner == "admin"
-        pushed = 0
         if self.web.enabled and not viewing:
             head, what = report.push_message(s.name, turn.request, turn.final_text, turn.is_error, s.awaiting,
                                              s.awaiting_kind, s.limit_until if turn.is_error else 0)
+            if full:
+                await self._notify_turn(s, head, what, fallback=False)
+            else:
+                # 网页报告已存盘，手机通知后台发，让同一对话继续处理排队消息。
+                self.runner._bg(self._notify_turn(s, head, what, fallback=True))
+        if full:
+            await self.dcards.deliver(s, turn, title, body)
+
+    async def _notify_turn(self, s: Session, head: str, what: str, *, fallback: bool) -> None:
+        try:
             pushed = await self.web.notify(s.owner, head, what, s.num)
-        if not full:
-            if not viewing and not pushed and s.owner == "admin":
-                head, what = report.push_message(s.name, turn.request, turn.final_text, turn.is_error, s.awaiting,
-                                                 s.awaiting_kind, s.limit_until if turn.is_error else 0)
-                try:
-                    await self.say(f"#{s.num} {what[:20]}", f"**#{s.num} {s.name}**　{what}　[在远窗看]({self.web.link(f'/_x/#s{s.num}')})",
-                                   board=False)
-                except Exception:  # noqa: BLE001
-                    log.exception("钉钉提醒 #%s 失败", s.num)
-            return
-        await self.dcards.deliver(s, turn, title, body)
+        except Exception:  # noqa: BLE001 - 推送失败仍可用钉钉提醒
+            log.exception("手机通知 #%s 失败", s.num)
+            pushed = 0
+        if fallback and not pushed and s.owner == "admin":
+            try:
+                await self.say(f"#{s.num} {what[:20]}", f"**#{s.num} {s.name}**　{what}　[在远窗看]({self.web.link(f'/_x/#s{s.num}')})",
+                               board=False)
+            except Exception:  # noqa: BLE001
+                log.exception("钉钉提醒 #%s 失败", s.num)
 
     async def _confirm_asked(self, s: Session, turn: Turn) -> None:
         """有危险操作等你点头：手机通知 + 钉钉按钮卡（网页对话里也会出现允许 / 不允许）。"""
@@ -268,7 +275,8 @@ class Bridge:
         return done, None, []
 
     async def new_session(self, tokens: list[str], text: str, inc: Incoming, resolved: list[Path] | None = None,
-                          note: str = "", kind: str | None = None, model: str | None = None, effort: str | None = None) -> None:
+                          note: str = "", kind: str | None = None, model: str | None = None, effort: str | None = None,
+                          engine_model: str | None = None) -> None:
         """对外接口：按“新开 文件夹 …”的说法开一个新对话（解析文件夹、没给就用临时文件夹），再交给 start_session。"""
         resolved = list(resolved or [])
         rest = tokens[len(resolved):]
@@ -276,7 +284,7 @@ class Bridge:
             num = self.registry.reserve_num()
             cwd = folders.scratch_dir(self.cfg, num)
             return await self.start_session(num, cwd, [], text, inc, note=note or "（没指定文件夹，用了临时文件夹）", kind=kind,
-                                     model=model, effort=effort)
+                                     model=model, effort=effort, engine_model=engine_model)
         try:
             more, ambiguous, cands = await self._resolve_all(rest)
         except LookupError as e:
@@ -286,7 +294,8 @@ class Bridge:
             return await self.ding.ask_folder(ambiguous, cands, tokens=tokens, resolved=resolved, text=text, inc=inc,
                                               note=note, task_kind=kind)
         num = self.registry.reserve_num()
-        await self.start_session(num, resolved[0], resolved[1:], text, inc, note=note, kind=kind, model=model, effort=effort)
+        await self.start_session(num, resolved[0], resolved[1:], text, inc, note=note, kind=kind, model=model, effort=effort,
+                                 engine_model=engine_model)
 
     async def start_session(self, num: int, cwd: Path, add_dirs: list[Path], text: str, inc: Incoming, note: str = "",
                             kind: str | None = None, model: str | None = None, effort: str | None = None,

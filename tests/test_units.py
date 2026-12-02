@@ -383,6 +383,61 @@ def test_codex_handoff_links(tmp_path):
     assert "交给你" not in out
 
 
+def test_gemini_file_uri_handoff_and_markdown(tmp_path):
+    """Gemini 按 file:// 写法引用本地文件：能交的附件正常取出，网页渲染时本地路径只留加粗文字，不露原始 Markdown。"""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from urllib.parse import quote
+    from anzhuo.engines.base import handoff
+    from anzhuo.web.common import _md
+
+    spaced = tmp_path / "lesson 12.zip"; spaced.write_bytes(b"PK")
+    png = tmp_path / "preview.png"; png.write_bytes(b"PNG")
+    html_file = tmp_path / "闯关.html"; html_file.write_text("<h1>hi</h1>")
+    text = (
+        f"- [闯关.html](file://{html_file}#L1-L10)\n"
+        f"- [lesson 12.zip](file://{quote(str(spaced))})\n"
+        f"- [预览图](file://localhost{png})"
+    )
+    out, imgs, files = handoff(text, str(tmp_path))
+    assert files == [str(spaced)] and imgs == [str(png)]
+    assert "**lesson 12.zip**" in out and "**预览图**" in out
+    assert f"[闯关.html](file://{html_file}#L1-L10)" in out
+
+    rendered = _md(
+        "- [闯关.html](file:///Users/demo/Projects/05_工作/闯关.html#L1-L10)、"
+        "[server.ps1](file:///Users/demo/Projects/server.ps1)、"
+        "[说明](/Users/demo/a.md)、[官网](https://example.com)"
+    )
+    assert "file://" not in rendered and "<b>闯关.html</b>" in rendered and "<b>server.ps1</b>" in rendered
+    assert "<b>说明</b>" in rendered and '<a href="https://example.com">官网</a>' in rendered
+
+    core_js = (Path(__file__).resolve().parents[1] / "src/anzhuo/static/app/core.js").read_text()
+    fn = core_js[core_js.index("function md(src)"):]
+    program = (
+        "const esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
+        + fn
+        + "\nconst out = md("
+        + json.dumps(
+            "- 学生端：[闯关.html](file:///Users/demo/Projects/05_工作/闯关.html)\n"
+            "- 教师端：[启动服务器.bat](file:///Users/demo/My Docs/启动服务器.bat)、[server.ps1](file:///Users/demo/server.ps1#L10-L20)\n"
+            "- 源码：`/Users/demo/Projects/05_工作/a.html` 与 `file:///Users/demo/Projects/05_工作/b.html`\n"
+            "- 外部：[官网](https://example.com) 与 [过程](/_x/t/1-1)"
+        )
+        + ");\nconsole.log(out);"
+    )
+    html_out = subprocess.check_output([shutil.which("node"), "-e", program], text=True)
+    assert "(file://" not in html_out and 'href="file:' not in html_out
+    assert "<b>闯关.html</b>" in html_out
+    assert "<b>启动服务器.bat</b>、<b>server.ps1</b>" in html_out
+    assert '<code title="/Users/demo/Projects/05_工作/a.html">a.html</code>' in html_out
+    assert '<code title="file:///Users/demo/Projects/05_工作/b.html">b.html</code>' in html_out
+    assert '<a href="https://example.com" target="_blank">官网</a>' in html_out
+    assert '<a href="/_x/t/1-1" target="_blank">过程</a>' in html_out
+
+
 def test_noise_result():
     """后台任务通知被答的那句空话认得出来，正常回复不误伤。"""
     from anzhuo.engines.claude import NOISE

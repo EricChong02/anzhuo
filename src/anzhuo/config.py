@@ -30,6 +30,7 @@ class Config:
     watch_host: str = ""  # 可选：外网服务器的 ssh 别名，那边每分钟查在不在线，掉线发手机通知（scripts/server_watch.py）
     dingtalk_quiet: bool = True  # 钉钉只发结果（做完/等你定/出错、回答）；开工、收到、插话、工作台这些过程只在网页里看
     dingtalk: bool = True  # 老写法：false = 钉钉整个停用（client_id 还留着也不连）；新写法是不填 client_id
+    acp: dict[str, dict] = field(default_factory=dict)
     # ---- 文件夹 ----
     folders: dict[str, str] = field(default_factory=dict)  # 短名 → 路径；网页新对话的菜单和“新开 短名：…”都用它
     search_roots: list[str] = field(default_factory=lambda: list(DEFAULT_SEARCH_ROOTS))  # “新开 某个词：…”按名字找文件夹的范围

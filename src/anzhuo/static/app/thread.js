@@ -5,6 +5,33 @@ setInterval(() => { document.querySelectorAll('.tick').forEach(t => { t.textCont
 const youImgs = us => us.length ? `<div class="imgs yimgs">${us.map(u => `<a href="${esc(u)}"><img src="${esc(u)}"></a>`).join('')}</div>` : '';
 const progressMessages = updates => (updates || []).map(text =>
   `<div class="cl progress-message"><div class="md">${md(text)}</div></div>`).join('');
+// 历史消息内容没变就留在原位，避免每次进度更新都让手机重新加载懒加载图片。
+const renderedRows = new WeakMap();
+function updateThreadRows(col, html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  let current = col.firstElementChild;
+  for (const next of Array.from(template.content.children)) {
+    const key = !next.hasAttribute('data-search-hit') && next.dataset.message;
+    const markup = key ? next.outerHTML : null;
+    if (key && current && renderedRows.get(current) === markup) {
+      current = current.nextElementSibling;
+      continue;
+    }
+    if (key) renderedRows.set(next, markup);
+    if (current) {
+      const after = current.nextElementSibling;
+      current.replaceWith(next);
+      current = after;
+    } else col.append(next);
+  }
+  while (current) {
+    const after = current.nextElementSibling;
+    current.remove();
+    current = after;
+  }
+}
+
 function renderThread(d) {
   const feed = $('#feed'); if (!feed) return;
   const saidList = d.items.filter(i => i.who === 'you' && !i.pending).map(i => i.text.trim().replace(/^\[(?:\d+ 张)?图片\]\s*/, ''));
@@ -132,7 +159,7 @@ function renderThread(d) {
   setTimeout(showPartial);
   const pos = {};
   document.querySelectorAll('.live .plist[data-pid]').forEach(x => { pos[x.dataset.pid] = {top: x.scrollTop, end: x.dataset.reading !== '1' && scrollGap(x) < 4, reading: x.dataset.reading}; });
-  $('#col').innerHTML = h;
+  updateThreadRows($('#col'), h);
   document.querySelectorAll('.live .plist[data-pid]').forEach(x => { const p = pos[x.dataset.pid];
     if (p && p.reading) x.dataset.reading = p.reading;
     x.scrollTop = p && !p.end ? p.top : x.scrollHeight;
@@ -224,7 +251,7 @@ function renderThread(d) {
   const hint = $('#hint'), fh = d.five_hour, risky = fh && fh.pct >= 90 && d.usage && (d.usage.mkey || 'opus') === 'opus' && !d.live && !d.limit;
   if (hint) { hint.hidden = !risky; hint.textContent = risky ? `5 小时额度已用 ${fh.pct}%${fh.reset ? ` · ${fh.reset} 重置` : ''}` : ''; }
   renderUsage(d.usage);
-  if (!mpOpen && d.usage) renderModel({model: d.usage.mkey || 'opus', label: d.usage.model === '默认模型' ? '' : d.usage.model, effort: d.usage.ekey || 'medium'}, st => api('settings/' + sel, st), false);
+  if (!mpOpen && d.usage) renderModel({model: d.usage.mkey || 'opus', label: d.usage.model === '默认模型' ? '' : d.usage.model, effort: d.usage.ekey || 'medium', engine_model: d.usage.emodel || ''}, st => api('settings/' + sel, st), false);
   $('#headActs').innerHTML = '';
   if (me.course_url) {
     const trial = new URL(me.course_url, location.origin), spot = d.ext?.course?.feedback;

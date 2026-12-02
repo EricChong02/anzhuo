@@ -29,7 +29,7 @@ def get(engine: str | None) -> Engine:
         return CODEX
     if engine in ("deepseek", LUNA.key):
         return LUNA
-    if is_acp(engine):
+    if is_acp(engine) or (engine or "").startswith("custom-"):
         return _acp.setdefault(engine, AcpEngine(engine))
     return CLAUDE
 

@@ -14,7 +14,8 @@ from .. import quota, schedules, usage, task_groups
 from ..sessions import Session
 from ..folders import display, readable
 from ..report import LIMIT_CN
-from .common import DESK_FRESH, model_options, work_progress
+from .. import codex as codex_conn
+from .common import DESK_FRESH, display_model, model_options, work_progress
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +134,7 @@ class ListingMixin:
                                   "folders": [] if fenced else list(b.cfg.folders),
                                   "current": None if fenced else b.registry.current,
                                   "models": [m for m in model_options() if not fenced or m[0] in self.accounts.get(acct, {}).get("allowed_models", ("opus", "sonnet", "haiku", "fable"))],
+                                  "codex_models": [] if fenced else [[k, display_model(k)] for k in codex_conn.MODELS_SEEN],
                                   "limits": self._limits(b.runner.limits) if not fenced else self._my_limits(acct),
                                   "limits_gpt": [] if fenced else self._limits(getattr(b.runner, "limits_gpt", {})),
                                   "recent": [] if fenced else self._recent_folders(), "last_folder": "" if fenced else self._last_folder(),

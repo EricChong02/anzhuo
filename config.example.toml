@@ -89,3 +89,8 @@
 # upstream = "http://127.0.0.1:8000"
 # root = "~/Courses"
 # allow_text_edit = false  # 仅管理员通过试课页直接改字或改布局时设为 true
+
+# 可选：连接其他支持 stdio ACP 的本机助手。按实际启动命令填写，参数分开写。
+# [acp.custom-assistant]
+# name = "我的助手"
+# cmd = ["your-agent", "acp"]

@@ -40,7 +40,7 @@ function openNew(fromPop, preset) {
   $('#main').onclick = e => { if (menu && !e.target.closest('.wmenu')) { menu = false; draw(); } };
   const ms = {model: me.default_model || 'auto', effort: me.default_effort || ''};   // 深度空 = 没动过，照分工表或默认
   renderModel(ms, () => {}, true);
-  const extra = () => ({...(ms.model !== 'auto' ? {model: ms.model} : {}), ...(ms.effort ? {effort: ms.effort} : {})});
+  const extra = () => ({...(ms.model !== 'auto' ? {model: ms.model} : {}), ...(ms.model === 'gpt' && ms.engine_model ? {engine_model: ms.engine_model} : {}), ...(ms.effort ? {effort: ms.effort} : {})});
   wireComposer((text, onProg, attachments) => sendApi({...((opts.find(o => o.v === pick) || {}).send || {folder: pick}), ...extra(), text, ...attachments}, onProg),
     null, (text, imgs) => {
       // 一按发送就进“正在开”：你的话先摆出来，说清楚在等什么、能不能走开（开好了自动进去）

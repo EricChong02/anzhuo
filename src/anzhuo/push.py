@@ -84,7 +84,7 @@ class Push:
 
         def one(sub):
             try:
-                webpush(sub, data, vapid_private_key=self.vapid, vapid_claims={"sub": self.contact}, ttl=3600)
+                webpush(sub, data, vapid_private_key=self.vapid, vapid_claims={"sub": self.contact}, ttl=3600, timeout=10)
                 ok.append(1)
             except WebPushException as e:
                 if e.response is not None and e.response.status_code in (404, 410):

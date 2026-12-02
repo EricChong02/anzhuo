@@ -87,6 +87,9 @@ def limits_from(r: dict) -> dict:
     out = {}
     for key, name in (("primary", "five_hour"), ("secondary", "seven_day")):
         w = r.get(key) or {}
+        mins = w.get("windowDurationMins")
+        if mins:   # 按窗口时长归类：只有周额度的账号，primary 其实是 7 天窗口
+            name = "five_hour" if mins <= 360 else "seven_day"
         if w.get("usedPercent") is not None:
             at = w.get("resetsAt")
             t = time.localtime(at) if at else None   # 不用 %-m：Windows 的 strftime 不认

@@ -1,7 +1,6 @@
 <h1 align="center">远窗 · Yuanchuang</h1>
 
-<p align="center"><b>A Mac at home runs Claude / GPT. You steer it from any device with a browser.</b><br>
-Phone, iPad or any computer — those devices need <b>no proxy and no installed software</b>. You only bring your own relay server.</p>
+<p align="center"><b>Run AI assistants on your Mac or Windows PC and continue from a browser on any device.</b></p>
 
 <p align="center">
   <img src="docs/images/desk-decision.png" height="236" alt="Browser on a computer: conversation list and three options">
@@ -73,11 +72,9 @@ scripts/install_launchd.sh              # optional: start at login, restart on c
 
 **Windows**: same steps, different spelling — `uv sync`, copy the config to `%USERPROFILE%\.config\anzhuo\`, log in with `.venv\Lib\site-packages\claude_agent_sdk\_bundled\claude.exe auth login`, then use `anzhuo.cmd passwd / check / run` (it enables UTF-8 mode; the web password hash goes to `web_hash.json`). DingTalk and web-push secrets are Keychain-only, so those two entry points need macOS.
 
-## What you need: three conditions
+## Host and access
 
-1. **A Mac at home that can reach Claude / GPT.** Install Yuanchuang and Claude Code on it. *Only this Mac* needs access to the AI — if it needs a proxy, set that up on this Mac.
-2. **A relay server of your own.** Yuanchuang provides no relay service and the author's server is not available to anyone else. The repo ships one-shot scripts (SSH reverse tunnel + nginx + Let's Encrypt), so your Mac opens no inbound ports. Tailscale Serve and Cloudflare Tunnel also work without a server, but every client device must install Tailscale / depend on Cloudflare reachability (see [`docs/外网访问.md`](docs/外网访问.md)).
-3. **Any device with a browser.** Phone, iPad, any computer: open your URL, log in. These devices need **no proxy and no installed software**.
+Install Yuanchuang and your chosen assistant on a Mac or Windows PC. Start with a browser on the host. For remote access, choose a private network or your own HTTPS endpoint. Claude Code and Codex have dedicated integrations. Other assistants can use a stdio ACP adapter configured on the host. See the [AI-assisted setup guide](docs/AI协助安装.md).
 
 ## Security in four lines
 
