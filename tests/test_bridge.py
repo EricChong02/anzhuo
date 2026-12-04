@@ -395,7 +395,7 @@ def test_folder_blocked(tmp_path, monkeypatch):
         b.receipt_delay = 5
         b.registry.add(Session(num=1, name="清理", cwd=str(tmp_path)))
         await b.ding.on_raw(msg("清理一下"))
-        await asyncio.sleep(0.2)
+        await asyncio.wait_for(b.runner.workers[1], timeout=5)
 
     asyncio.run(go())
     title, body = dt.sent[-1]

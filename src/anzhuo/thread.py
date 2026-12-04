@@ -25,7 +25,7 @@ def _user_text(content) -> str | None:
     if not isinstance(content, list):
         return None
     texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
-             and not b.get("text", "").startswith(IMG_PATHS)]
+             and not b.get("text", "").startswith((IMG_PATHS, "【远窗个人记忆参考】\n"))]
     images = sum(1 for b in content if isinstance(b, dict) and b.get("type") == "image")
     if not texts and not images:
         return None
@@ -152,7 +152,7 @@ def history(messages, limit: int | None = 300, times: dict | None = None) -> lis
             if n_img and getattr(m, "uuid", ""):
                 # 带图的话：网页上直接显示图（/_x/api/uimg/…），文字里去掉“[图片]”占位
                 body = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
-                                 and not b.get("text", "").startswith(IMG_PATHS)).strip()
+                                 and not b.get("text", "").startswith((IMG_PATHS, "【远窗个人记忆参考】\n"))).strip()
                 if _remote_image_expired(content, (times or {}).get(m.uuid, 0)):
                     items.append({"who": "you", "text": body or "（图片已过期）"})
                 else:

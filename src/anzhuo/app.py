@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 
 from .localspend import LocalSpend
+from .memory_turns import MemoryTurns
+from .personal_memory import MemoryStore
 from . import engines, ext, folders, housekeeping, report, split, translate, usage
 from .events import Bus
 from .commands import Cmd
@@ -70,6 +72,12 @@ class Bridge:
         translate.enabled = cfg.translate_english
         from . import schedules as _sch
         _sch.set_timezone(cfg.timezone)
+        self.memory = MemoryStore(data_dir / "personal-memory.sqlite3", default_admin=False)
+        self.memory_turns = MemoryTurns(self)
+        self.runner.prepare_memory = self.memory_turns.reference
+        self.runner.recall_memory = self.memory_turns.lookup
+        self.runner.memory_enabled = self.memory_turns.enabled
+        self.runner.controls_native_memory = self.memory_turns.controls_native
         self.runner.on_usage = self._usage
         self.spend = LocalSpend(data_dir / "localspend.json")   # 本机全部 Claude Code 的消耗：换算周额度 % 用
         try:
@@ -100,6 +108,9 @@ class Bridge:
             if s.status in ("running", "queued"):
                 s.status = "error"
         self.registry.save()
+
+    async def import_memories(self, owner: str, num: int) -> int:
+        return await self.memory_turns.import_session(owner, num)
 
     def _usage(self, s: Session, turn: Turn) -> None:
         last = None
@@ -186,6 +197,7 @@ class Bridge:
             if self.web.enabled and turn.via != "dingtalk":
                 return   # 网页里点的压缩，网页上看得到结果
             return await self.say("压缩好了", f"{s.label} 压缩好了：上下文 {span}。之前聊过的要点都还记得。")
+        await self.memory_turns.completed(s, turn)
         turn.original_text = turn.original_text or turn.final_text
         if not turn.is_error and translate.needs_translation(turn.final_text):
             if done := await translate.to_chinese(turn.final_text):
@@ -411,7 +423,8 @@ class Bridge:
         for i, (code, fname) in enumerate(inc.files):
             path = await self.dt.download(code, inbox / f"{stamp}-{i}-{Path(fname).name}")
             text += f"\n\n（附件已存到：{path}）"
-        job = Job(text=text, images=images, via=inc.via, model_override=inc.model_override)
+        job = Job(text=text, images=images, via=inc.via, model_override=inc.model_override,
+                  personal=self.memory_turns.human(s, text, inc, images))
         self.work_at = time.time()
         ahead = self.runner.submit(s, job)
         if ahead == -1:

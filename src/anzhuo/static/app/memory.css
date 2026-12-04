@@ -1,0 +1,28 @@
+.memory-dialog .box{width:min(540px,100%);background:var(--surface,var(--bg))}
+.memory-dialog .schedule-head{margin-bottom:12px}
+.memory-dialog .memory-setting,.memory-dialog .memory-choose,.memory-dialog .memory-buttons{display:flex;align-items:center;gap:10px}
+.memory-dialog label,.memory-import summary{font-weight:500;font-size:var(--t3)}
+.memory-dialog .memory-setting{justify-content:space-between;min-height:44px}
+.memory-dialog #memorySwitch{width:24px;height:24px;padding:0;margin:0;box-shadow:none;accent-color:var(--acc)}
+.memory-dialog p,.memory-dialog .memory-meta,.memory-dialog .memory-source,.memory-dialog .memory-forget,.memory-dialog .memory-state{color:var(--mute);font-size:var(--t2);line-height:1.55}
+.memory-dialog p{margin:0 0 10px}
+.memory-dialog .memory-state:not([hidden]){margin:0 0 12px}
+.memory-dialog .memory-state.bad{color:var(--red)}
+.memory-import{border-block:1px solid var(--hair);margin:12px 0 20px;padding:3px 0}
+.memory-import summary,.memory-answer summary{cursor:pointer;padding:10px 0}
+.memory-import form{padding:6px 0 12px}
+.memory-dialog input[type=search],.memory-dialog select,.memory-dialog textarea{box-sizing:border-box;width:100%;min-width:0;color:var(--ink);background:var(--bg);border:1px solid var(--hair);border-radius:var(--r1);font:inherit;font-size:16px;padding:8px 12px}
+.memory-dialog select{flex:1;height:44px}
+.memory-dialog .memory-buttons button,.memory-dialog .memory-choose button,.memory-dialog .memory-more{width:auto;min-height:40px;height:auto;padding:6px 10px;color:var(--acc);font-size:var(--t2)}
+.memory-dialog .memory-buttons button.del{color:var(--red)}
+.memory-dialog button:disabled,.memory-dialog select:disabled{opacity:.55}
+.memory-dialog .memory-items{padding-top:6px;overflow-wrap:anywhere;color:var(--mute)}
+.memory-dialog article{border-top:1px solid var(--hair);padding:14px 0 4px}
+.memory-dialog .memory-text,.memory-dialog .memory-answer p{white-space:pre-wrap;overflow-wrap:anywhere}
+.memory-dialog .memory-text{margin-top:4px;color:var(--ink);font-size:var(--t3);line-height:1.6}
+.memory-dialog .memory-source button{display:block;width:100%;height:auto;min-height:38px;padding:4px 0;font-size:inherit;color:var(--acc);white-space:normal;overflow-wrap:anywhere}
+.memory-dialog .memory-meta,.memory-dialog .memory-source{font-variant-numeric:tabular-nums}
+.memory-dialog .memory-answer summary{font-size:var(--t2)}
+.memory-dialog .memory-buttons{justify-content:flex-end}
+.memory-dialog textarea{resize:vertical;min-height:76px}
+.memory-dialog .memory-forget{color:var(--ink);margin:6px 0}

@@ -7,7 +7,7 @@ from pathlib import Path
 APP_PATH = Path(__file__).parent / "static" / "app.html"
 APP_DIR = APP_PATH.parent / "app"
 # 样式后面的覆盖前面的（theme 是几版视觉叠上去的），脚本里顶层的 let/const 要先定义再用：顺序不能随便换
-APP_CSS = ("base.css", "theme.css", "admin.css", "list.css")
+APP_CSS = ("base.css", "theme.css", "admin.css", "list.css", "memory.css")
 APP_JS = ("core.js",        # 小工具、图标、扩展挂接点 XE、api / upload、Markdown
           "quota.js",       # 额度条、接力按钮、用量弹层
           "list.js",        # 侧栏列表：任务分组、搜索、滑动删除、长按菜单、定时任务、提示条
@@ -15,6 +15,7 @@ APP_JS = ("core.js",        # 小工具、图标、扩展挂接点 XE、api / up
           "nav.js",         # 打开对话、返回、“我在看”、实时推送、手机通知
           "viewers.js",     # 页面里看文件、看大图
           "menu.js",        # “更多”菜单：登录的设备、退出
+          "memory.js",      # 个人记忆
           "thread.js",      # 画一个对话：回复、过程、快捷回答、回退
           "speech.js",      # 朗读播放器
           "thread-load.js", # 复制、分叉、长时间没动静的提示、对话缓存与加载

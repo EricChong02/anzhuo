@@ -216,6 +216,7 @@ class CodexConn:
         common = {"cwd": self.cwd, "sandbox": "workspace-write", "approvalPolicy": "untrusted",
                   "config": {"sandbox_workspace_write": {"network_access": True}}, **({"model": model} if model else {})}
         self._protect_directories(common)
+        self._configure_memory(common)
         if thread_id:
             r = await self.request("thread/resume", {"threadId": thread_id, **common, "developerInstructions": instructions})
         else:
@@ -225,6 +226,11 @@ class CodexConn:
         self.thread_id = (r.get("thread") or {}).get("id") or thread_id or ""
         self.model = str(r.get("model") or "")
         return self.thread_id
+
+    def _configure_memory(self, params: dict) -> None:
+        if getattr(self, "manage_native_memory", False):
+            params["config"].setdefault("features", {})["memories"] = False
+            params["config"]["memories"] = {"use_memories": False, "generate_memories": False}
 
     def _protect_directories(self, params: dict) -> None:
         if not self.blocked_prefixes:
@@ -254,6 +260,7 @@ class CodexConn:
             "cwd": self.cwd, "sandbox": "workspace-write", "approvalPolicy": "untrusted",
             "config": {"sandbox_workspace_write": {"network_access": True}}}
         self._protect_directories(params)
+        self._configure_memory(params)
         r = await self.request("thread/fork", params)
         self._verify_protection(r)
         tid = (r.get("thread") or {}).get("id")

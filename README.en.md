@@ -46,6 +46,7 @@ Nothing is opened on your computer's firewall: the web server only listens on `1
 - Optional read-aloud: Mandarin speech generated locally on the Mac (Apple Silicon, one-time model setup via `scripts/setup_speech.sh`).
 - Rewind to an earlier message (optionally restore changed files), fork a conversation, copy replies — for both Claude and Codex.
 - Scheduled tasks in natural language ("every Friday 3 pm summarize the week"), editable in the UI.
+- Optional personal memory across Claude and Codex chats. Use More → Personal memory to review sources, correct an item, forget it, or import a selected conversation.
 - Usage / quota display, context usage, auto "continue" after a 5‑hour limit resets.
 - Claude (Claude Agent SDK) and GPT (the Codex bundled with the ChatGPT desktop app) behind one UI.
 - Entry points: the web UI (default; any phone, tablet or computer with a browser) and an optional DingTalk bot.

@@ -99,6 +99,10 @@ class ActionsMixin:
         acct = request.get("acct", "")
         if self.role(acct) != "admin":
             return await self._send_fenced(request, acct, data, text, streamed_files)
+        if data.get("num") and hasattr(self.bridge, "registry"):
+            target = self.bridge.registry.get(int(data["num"]))
+            if target and target.owner != request.get("owner", "admin"):
+                raise web.HTTPNotFound()
         from ..schedules import parse_request
         try:
             plan = parse_request(text)

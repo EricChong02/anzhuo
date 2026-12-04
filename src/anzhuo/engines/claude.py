@@ -21,6 +21,7 @@ from claude_agent_sdk.types import TaskNotificationMessage, TaskProgressMessage,
 
 from ..cards import step_label
 from ..folders import display
+from .. import memory_tool
 from . import fence as fence_mod
 from . import policy
 from .base import CONFIRM_WAIT, Engine, check_folders, role
@@ -67,7 +68,7 @@ def build_user_instructions(root: str, language: str = "简体中文", extra: st
 
 USER_TOOLS = {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Bash", "BashOutput", "KillShell",
               "KillBash", "TaskOutput", "TaskStop", "WebFetch", "WebSearch", "TodoWrite", "Task", "Agent", "ExitPlanMode",
-              "AskUserQuestion", "ToolSearch", "mcp__anzhuo__send_images", "mcp__anzhuo__send_files", "mcp__anzhuo__update_plan"}
+              "AskUserQuestion", "ToolSearch", "mcp__anzhuo__send_images", "mcp__anzhuo__send_files", "mcp__anzhuo__update_plan", memory_tool.MCP_NAME}
 PATH_KEYS = ("file_path", "notebook_path", "path")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
@@ -108,7 +109,13 @@ class ClaudeEngine(Engine):
 
     async def _inject(self, runner: "Runner", s: "Session", client: ClaudeSDKClient, job: "Job") -> None:
         try:
+            turn = runner.turns.get(s.num)
+            if job.personal and runner.prepare_memory:
+                job.memory_reference = await runner.prepare_memory(s, [job.text])
             await client.query(self.prompt(job))
+            if job.personal and turn and turn is runner.turns.get(s.num):
+                turn.memory_inputs.append(job.text)
+                turn.memory_referenced |= bool(job.memory_reference)
             job.finished = True
         except Exception:  # noqa: BLE001 - 插不进去就排到下一轮
             log.warning("插话给 #%s 失败，排到下一轮", s.num, exc_info=True)
@@ -124,6 +131,8 @@ class ClaudeEngine(Engine):
         if job.images:
             content.append({"type": "text", "text": "本轮参考图片的本机路径（按显示顺序，供图片工具引用）：\n" +
                             "\n".join(f"{i}. {p.resolve()}" for i, p in enumerate(job.images, 1))})
+        if job.memory_reference:
+            content.append({"type": "text", "text": job.memory_reference})
         content.append({"type": "text", "text": job.text or "（见图）"})
         yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
 
@@ -263,7 +272,7 @@ class ClaudeEngine(Engine):
 
     # ---------- 远窗给它的工具（进程内 MCP） ----------
     @staticmethod
-    def tools(runner: "Runner", turn: "Turn", session: "Session | None" = None):
+    def tools(runner: "Runner", turn: "Turn", session: "Session | None" = None, recall=None):
         @tool("send_images", "把截图或图片交给用户看。paths 是本机图片的绝对路径（png/jpg），最多 6 张，按想让用户看的顺序排。",
               {"type": "object", "properties": {"paths": {"type": "array", "items": {"type": "string"}}},
                "required": ["paths"]})
@@ -407,6 +416,8 @@ class ClaudeEngine(Engine):
 
         from ..collaboration import tools as collaboration_tools
         extra = (role(runner, session).get("tools", []) if session else []) + collaboration_tools(runner, session, turn)
+        if recall:
+            extra.append(recall)
         return create_sdk_mcp_server("anzhuo", tools=[send_images, send_files, update_plan] + ([] if session and session.root else [generate_images, delegate_code, run_command, command_status]) + extra)
 
     # ---------- 跑一轮 ----------
@@ -434,6 +445,9 @@ class ClaudeEngine(Engine):
             Path(s.cwd).mkdir(parents=True, exist_ok=True)
         hooks = [*self.extra_hooks(runner, s), HookMatcher(matcher="Bash", hooks=[self.guard(runner, s, turn)], timeout=CONFIRM_WAIT + 60)]
         rl = role(runner, s)
+        recall = None if rl else memory_tool.recall_tool(runner, s, turn, job)
+        if recall:
+            hooks.insert(0, HookMatcher(matcher=memory_tool.MCP_NAME, hooks=[memory_tool.main_claude_only]))
         extra_read, tmp = [], None
         if fenced:
             extra_read = fence_mod.read_dirs((getattr(runner.cfg, "accounts", None) or {}).get(s.owner))
@@ -458,8 +472,8 @@ class ClaudeEngine(Engine):
                            if fenced else build_instructions(runner.language, runner.extra_instructions) + rl.get("append", "")},
             disallowed_tools=list(rl.get("disallowed", [])),
             tools=rl.get("builtin"),   # 只给这几个内置工具；None = 照常全给
-            mcp_servers={"anzhuo": self.tools(runner, turn, s)},
-            env={**self.env(runner, s), **({"TMPDIR": str(tmp), "CLAUDE_CODE_TMPDIR": str(tmp), "PATH": fence_mod.path_env()}
+            mcp_servers={"anzhuo": self.tools(runner, turn, s, recall)},
+            env={**self.env(runner, s), **({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"} if job.manage_native_memory else {}), **({"TMPDIR": str(tmp), "CLAUDE_CODE_TMPDIR": str(tmp), "PATH": fence_mod.path_env()}
                                             if fenced else {})},
             stderr=lambda line: log.debug("claude: %s", line),
             max_buffer_size=64 * 1024 * 1024,  # 默认 1MB：Claude 看一张大截图就超，整轮报错（10-25 #6 实际遇到）

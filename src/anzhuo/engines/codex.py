@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import codex as codex_conn
+from .. import memory_tool
 from ..helpers import LUNA_MODEL
 from ..cards import step_label
 from ..checkpoints import Checkpoints
@@ -68,7 +69,13 @@ class CodexEngine(Engine):
 
     async def _steer(self, runner: "Runner", s: "Session", job: "Job") -> None:
         try:
-            await runner.live[s.num].steer(job.text, job.images)
+            turn = runner.turns.get(s.num)
+            if job.personal and runner.prepare_memory:
+                job.memory_reference = await runner.prepare_memory(s, [job.text])
+            await runner.live[s.num].steer(job.for_engine(), job.images)
+            if job.personal and turn and turn is runner.turns.get(s.num):
+                turn.memory_inputs.append(job.text)
+                turn.memory_referenced |= bool(job.memory_reference)
             job.finished = True
         except Exception:  # noqa: BLE001 - 这一轮刚好结束、插不进去：排到下一轮
             log.warning("插话给 Codex #%s 失败，排到下一轮", s.num, exc_info=True)
@@ -155,6 +162,11 @@ class CodexEngine(Engine):
                     turn.error = msg[:300]
 
         async def on_request(method: str, prm: dict) -> dict | None:
+            if method == "item/tool/call" and prm.get('tool') == memory_tool.NAME:
+                # app-server 也会把子线程的请求交给同一个连接。动态工具还可能从早先的轮次继承。
+                if (not recall or not conn.thread_id or prm.get('threadId') != conn.thread_id
+                        or not conn.turn_id or prm.get('turnId') != conn.turn_id):
+                    return {'success': False, 'contentItems': [{'type': 'inputText', 'text': '当前对话不能查阅个人记忆。'}]}
             if protected and any(n in json.dumps(prm, ensure_ascii=False) for n in protected):
                 if method == "item/tool/call":
                     return {"success": False, "contentItems": [{"type": "inputText", "text": "目录访问受限"}]}
@@ -182,8 +194,11 @@ class CodexEngine(Engine):
 
         # 特殊角色的工具和约定：Codex 用 dynamicTools 交给它（只在新开会话时能带上）
         rl = dict(role(runner, s))
+        recall = None if rl or protected else memory_tool.recall_tool(runner, s, turn, job)
         from ..collaboration import tools as collaboration_tools, RULES as collaboration_rules
         rl["tools"] = [*(rl.get("tools") or []), *collaboration_tools(runner, s, turn)]
+        if recall:
+            rl["tools"].append(recall)
         rl["append"] = rl.get("append", "") + collaboration_rules
         handlers = {t.name: t.handler for t in rl.get("tools") or []}
         specs = [{"type": "function", "name": t.name, "description": t.description, "inputSchema": t.input_schema}
@@ -192,6 +207,7 @@ class CodexEngine(Engine):
         if protected:
             options["blocked_prefixes"] = protected
         conn = codex_conn.CodexConn(s.cwd, on_event, on_request, **options)
+        conn.manage_native_memory = job.manage_native_memory
         runner.live[s.num] = conn
         turn.model = "GPT（Codex）"
         turn.timeline.append({"t": time.time(), "kind": "you", "text": (job.text or "（见图）"),
@@ -222,7 +238,7 @@ class CodexEngine(Engine):
                 if before is not None:
                     s.context_pct = turn.context_pct = s.context_tokens = None   # 压完的用量等下一轮再报
             else:
-                text = job.text
+                text = job.for_engine()
                 if s.luna_handoff_pending:
                     from .. import relay
                     records = []
@@ -232,7 +248,7 @@ class CodexEngine(Engine):
                         except (ValueError, OSError):
                             continue
                     context = relay.handoff(s, records) + "\n" + s.last_summary
-                    text = "历史对话参考资料：\n" + context + "\n\n用户这次说：\n" + job.text
+                    text = "历史对话参考资料：\n" + context + "\n\n用户这次说：\n" + text
                 turn.codex_turn_id = await conn.start_turn(text, job.images, effort, s.model or None)
                 await conn.done.wait()
                 # Codex 没有 Stop 钩子：做完再看一眼（unfinished），该汇报没汇报就接着补一轮；回复仍用补之前那段

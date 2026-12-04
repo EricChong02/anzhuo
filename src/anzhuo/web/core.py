@@ -33,11 +33,12 @@ from .actions import ActionsMixin
 from .rewind import RewindMixin
 from .admin import AdminMixin
 from .quick import QuickMixin
+from .memory import MemoryMixin
 
 log = logging.getLogger(__name__)
 
 
-class Web(AuthMixin, AudioMixin, TurnsMixin, ThreadsMixin, ListingMixin, ActionsMixin, RewindMixin, AdminMixin, QuickMixin):
+class Web(AuthMixin, AudioMixin, TurnsMixin, ThreadsMixin, ListingMixin, ActionsMixin, RewindMixin, AdminMixin, QuickMixin, MemoryMixin):
     def __init__(self, base: str, port: int, data_dir: Path,
                  user: str = "", pw_hash: str = "", watch_host: str = "", accounts: dict[str, dict] | None = None,
                  save_hash=None, web_prefix: str = ""):
@@ -389,6 +390,8 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
         app.router.add_post(f"{P}/api/logout", self._api_logout)
         app.router.add_get(f"{P}/api/devices", self._api_devices)
         app.router.add_post(f"{P}/api/devices/logout", self._api_device_logout)
+        app.router.add_get(f"{P}/api/memory", self._api_memory)
+        app.router.add_post(f"{P}/api/memory", self._api_memory)
         app.router.add_get(f"{P}/api/sessions", self._api_sessions)
         app.router.add_post(f"{P}/api/task-groups", self._api_task_groups)
         app.router.add_get(f"{P}/api/events", self._api_events)

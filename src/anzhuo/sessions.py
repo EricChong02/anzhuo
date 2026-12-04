@@ -169,7 +169,16 @@ class Job:
     images: list[Path] = field(default_factory=list)
     finished: bool = False
     via: str = ""  # 从哪说的（web / dingtalk / auto，或扩展的名字）
+    personal: bool = field(default=False, kw_only=True)
+    manage_native_memory: bool = field(default=False, kw_only=True)
+    memory_search_enabled: bool = field(default=False, kw_only=True)
+    memory_reference: str = field(default="", kw_only=True)
     parts: list[str] = field(default_factory=list)  # 还没开工时你连着说的几句并成了这一件（网页上照旧一句一句显示）
+
+    def for_engine(self) -> str:
+        if self.memory_reference:
+            return f"{self.memory_reference}\n\n用户本轮原话：\n{self.text}"
+        return self.text
 
 
 Notify = Callable[[Session, Turn], Awaitable[None]]
@@ -184,6 +193,10 @@ class Runner:
         self.cfg = cfg or Config(default_effort=default_effort)
         self._cc_effort = user_setting("effortLevel") or ""   # Claude Code 自己设置里的默认深度
         self.on_confirm = on_confirm  # 有危险操作等你点头时（发通知、按钮卡）
+        self.prepare_memory = None
+        self.recall_memory = None
+        self.memory_enabled = None
+        self.controls_native_memory = None
         self.on_done = on_done
         self.on_start = on_start  # 开始干活时（发进度卡用）
         self.sem = asyncio.Semaphore(max_parallel)
@@ -258,7 +271,7 @@ class Runner:
         """这个对话正在做：直接插话给它（返回 -1），它手上这一步做完就看到；否则排队，返回前面还排着几件。"""
         turn = self.turns.get(s.num)
         # 正在压缩的那一轮不插话（插进去可能被压缩吞掉），排到压完之后；能不能插、怎么插由引擎定
-        if (not job.model_override and turn and turn.accepting and not turn.interrupted and job.text != COMPACT
+        if (not job.model_override and turn and job.personal == bool(turn.memory_inputs) and turn.accepting and not turn.interrupted and job.text != COMPACT
                 and turn.request != _request_title(Job(text=COMPACT))
                 and (steer := engines.get(s.engine).steer(self, s, turn, job)) is not None):
             turn.injected += 1
@@ -268,7 +281,8 @@ class Runner:
         q = self.queues.setdefault(s.num, asyncio.Queue())
         ahead = q.qsize() + (1 if s.num in self.turns else 0)
         last = q._queue[-1] if q.qsize() else None  # noqa: SLF001
-        if last and last.text != COMPACT and job.text != COMPACT and last.via == job.via and last.model_override == job.model_override:
+        if (last and last.text != COMPACT and job.text != COMPACT and last.via == job.via
+                and last.personal == job.personal and last.model_override == job.model_override):
             # 前一句还排着没开工，你又补了一句：并成一件交给它，免得它把几句话分成几轮一句句答
             last.parts = last.parts or [last.text]
             last.parts.append(job.text)
@@ -389,6 +403,8 @@ class Runner:
                     self.registry.save()
                     continue
                 turn = Turn(started=time.time(), request=_request_title(job), said=job.text[:SAID_MAX], via=job.via, last_at=time.time(), schedule_id=job.schedule_id, schedule_run_id=job.schedule_run_id)
+                if job.personal:
+                    turn.memory_inputs = list(job.parts or [job.text])
                 self.turns[num] = turn
                 s.status = "running"
                 self.registry.save()
@@ -399,6 +415,13 @@ class Runner:
                     s.unsent = ""
                 started_before = s.claude_id
                 try:
+                    if self.controls_native_memory:
+                        job.manage_native_memory = await self.controls_native_memory(s.owner)
+                    if job.personal and self.memory_enabled:
+                        job.memory_search_enabled = await self.memory_enabled(s)
+                    if job.personal and self.prepare_memory:
+                        job.memory_reference = await self.prepare_memory(s, turn.memory_inputs)
+                        turn.memory_referenced = bool(job.memory_reference)
                     await self._run(s, job, turn)
                 except FolderBlocked as e:
                     turn.is_error = True

@@ -137,7 +137,7 @@ class AcpEngine(Engine):
             acp_conn.remember(s.engine, conn.option("model"))   # 记下它有哪些模型
             model = (conn.option("model") or {}).get("currentValue") or ""
             turn.model = f"{name}（{model}）" if model else name
-            text = job.text
+            text = job.for_engine()
             if fresh:   # ACP 没有系统提示：远窗的约定放在第一句话前面
                 rules = codex_instructions(runner.language, runner.extra_instructions) + rl.get("append", "")
                 text = f"（远窗的约定，整个对话都照此执行：{rules}）\n\n{text}"

@@ -1,6 +1,8 @@
 """每一轮的“完整过程”页：存档、过程页、图片和文件下载、PDF 分页预览、历史列表。"""
 from __future__ import annotations
 
+from ..memory_language import eligible
+
 import asyncio
 import shutil
 import html
@@ -38,6 +40,7 @@ class TurnsMixin:
                 dest.append(src)
         rec = {
             "id": tid, "label": label, "title": title, "request": turn.request, "said": turn.said, "cwd": cwd,
+            "via": turn.via, "memory_inputs": [t if eligible(t) else "" for t in turn.memory_inputs], "memory_referenced": turn.memory_referenced, "interrupted": turn.interrupted,
             "started": turn.started, "ended": turn.ended, "schedule_id": turn.schedule_id, "schedule_run_id": turn.schedule_run_id, "checkpoint_before": turn.checkpoint_before, "checkpoint_after": turn.checkpoint_after, "codex_turn_id": turn.codex_turn_id, "model": turn.model, "effort": turn.effort,
             "final_text": turn.final_text, "original_text": turn.original_text or turn.final_text,
             "error": turn.error, "timeline": turn.timeline, "command_jobs": [a for a in turn.agents.values() if a.get('job_id')],

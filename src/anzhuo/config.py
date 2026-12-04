@@ -35,6 +35,7 @@ class Config:
     folders: dict[str, str] = field(default_factory=dict)  # 短名 → 路径；网页新对话的菜单和“新开 短名：…”都用它
     search_roots: list[str] = field(default_factory=lambda: list(DEFAULT_SEARCH_ROOTS))  # “新开 某个词：…”按名字找文件夹的范围
     skip_names: list[str] = field(default_factory=list)  # 按名字找文件夹时跳过的文件夹名（前缀匹配），比如放私密资料的
+    memory_extra_engines: list[str] = field(default_factory=list)  # 允许携带个人记忆的其他 ACP 引擎名
     deepseek_block: list[str] = field(default_factory=list)  # GPT-6 Luna 对话不许碰的文件夹名（前缀匹配），如 ["私密"]
     scratch_root: str = "~/anzhuo-scratch"  # “不指定文件夹”时的临时文件夹放哪
     # ---- 干活的方式 ----
