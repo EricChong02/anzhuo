@@ -62,25 +62,73 @@ def isolated_home() -> Path:
     return DATA_DIR / "codex-home"
 
 
+LOCK_FILES = ("auth.json.lock", "auth.lock")
+WINDOWS = os.name == "nt"
+
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _is_link(p: Path) -> bool:
+    return p.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(p)
+
+
+def _remove_link(p: Path) -> None:
+    try:
+        p.unlink()
+    except OSError:   # Windows 上指向文件夹的链接、目录联接要用 rmdir 删（只删链接，不动里面的东西）
+        os.rmdir(p)
+
+
+def _link(src: Path, dst: Path) -> None:
+    """优先符号链接；Windows 普通用户没有符号链接权限时，文件用硬链接、文件夹用目录联接（都不要管理员）。"""
+    try:
+        dst.symlink_to(src, target_is_directory=src.is_dir())
+        return
+    except OSError:
+        if not WINDOWS:
+            raise
+    if src.is_dir():
+        import subprocess
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(dst), str(src)], capture_output=True)
+        if r.returncode or not dst.exists():
+            raise OSError(f"建目录联接失败：{dst}")
+    else:
+        os.link(src, dst)
+
+
 def ensure_isolated_home(home: Path | None = None, main: Path | None = None) -> Path:
     home, main = home or isolated_home(), main or main_home()
     home.mkdir(parents=True, exist_ok=True)
+    if (main / "auth.json").exists():   # 锁文件先在主目录建好，两边链到同一个，续期登录时互相等
+        for name in LOCK_FILES:
+            (main / name).touch(exist_ok=True)
     for name in SHARED_LINKS:
         src, dst = main / name, home / name
-        if not src.exists() and not src.is_symlink():
+        if not src.exists():
             continue
-        if dst.is_symlink():
-            if os.readlink(dst) == str(src):
-                continue
-            dst.unlink()
-        elif dst.exists():   # 被写成了普通文件：挪开，免得两份登录各自续期互相作废
-            dst.rename(dst.with_name(dst.name + ".bak"))
-        dst.symlink_to(src)
+        if dst.exists() and _same(src, dst):   # 符号链接、硬链接、目录联接都算已经连上
+            continue
+        if _is_link(dst):
+            _remove_link(dst)
+        elif dst.exists():   # 被写成了普通文件（或硬链接断了）：挪开，免得两份登录各自续期互相作废
+            bak = dst.with_name(dst.name + ".bak")
+            if bak.is_dir() and not _is_link(bak):
+                import shutil
+                shutil.rmtree(bak)
+            elif bak.exists() or _is_link(bak):
+                _remove_link(bak)
+            dst.rename(bak)
+        _link(src, dst)
     try:
-        text = (main / "config.toml").read_text()
+        text = (main / "config.toml").read_text(encoding="utf-8")
         target = home / "config.toml"
-        if not target.exists() or target.read_text() != text:
-            target.write_text(text)
+        if not target.exists() or target.read_text(encoding="utf-8") != text:
+            target.write_text(text, encoding="utf-8")
     except OSError:
         log.debug("复制 Codex 配置失败", exc_info=True)
     return home
