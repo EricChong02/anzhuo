@@ -168,7 +168,11 @@ class CodexConn:
         isolated = isolated_home()
         home = self.home or isolated
         if home == isolated:
-            ensure_isolated_home(home)
+            try:
+                ensure_isolated_home(home)
+            except OSError:   # 建不了链接（如 Windows 没有符号链接权限）：退回主目录，照常能用，只是不隔离
+                log.warning("远窗独立 Codex 目录建不起来，改用主目录", exc_info=True)
+                home = main_home()
         self.home = home
         self.proc = await asyncio.create_subprocess_exec(
             str(exe), "app-server", cwd=self.cwd, env={**os.environ, "CODEX_HOME": str(home)}, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

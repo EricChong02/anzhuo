@@ -29,3 +29,23 @@ def test_home_for_keeps_old_threads_in_main(monkeypatch, tmp_path):
     assert codex.home_for(SimpleNamespace(codex_id=None, codex_isolated=False)) == tmp_path / "anzhuo"
     assert codex.home_for(SimpleNamespace(codex_id="t", codex_isolated=True)) == tmp_path / "anzhuo"
     assert codex.home_for(SimpleNamespace(codex_id="t", codex_isolated=False)) == tmp_path / "main"
+
+
+def test_falls_back_to_main_home_when_links_fail(monkeypatch, tmp_path):
+    import asyncio
+    seen = {}
+    monkeypatch.setattr(codex, "isolated_home", lambda: tmp_path / "anzhuo")
+    monkeypatch.setattr(codex, "main_home", lambda: tmp_path / "main")
+    monkeypatch.setattr(codex, "ensure_isolated_home", lambda home: (_ for _ in ()).throw(OSError("no symlink")))
+    monkeypatch.setattr(codex, "codex_bin", lambda: tmp_path / "codex")
+
+    async def fake_exec(*args, env=None, **kw):
+        seen["home"] = env["CODEX_HOME"]
+        raise RuntimeError("stop")
+    monkeypatch.setattr(codex.asyncio, "create_subprocess_exec", fake_exec)
+    c = codex.CodexConn(str(tmp_path), lambda m, p: None)
+    try:
+        asyncio.run(c.start())
+    except RuntimeError:
+        pass
+    assert seen["home"] == str(tmp_path / "main")
