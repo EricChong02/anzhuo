@@ -13,23 +13,26 @@ let mpOpen = false, mpRedraw = null;
 // 新对话：自动 + 两家都能选。对话里：只能在同一家里换（Claude 开的不能换 GPT，反之亦然），换了从下一句起生效。
 function renderModel(st, onPick, isNew) {
   const el = $('#mpw'); if (!el) return;
+  if ([st.model, st.engine_model, st.label].some(v => /luna/i.test(v || ''))) {
+    st.model = 'gpt';
+    delete st.engine_model;
+    delete st.label;
+  }
   mpRedraw = () => renderModel(st, onPick, isNew);
   const opt = k => (modelOpts.find(m => m[0] === k) || [, ''])[1];
-  const label = k => k === 'auto' ? '自动' : k === 'gpt' && st.engine_model && codexModels.length ? (codexModels.find(m => m[0] === st.engine_model) || [, 'GPT'])[1] : (k === st.model && st.label ? st.label : opt(k) || k || '默认').replace(/^Claude /, '');
+  const label = k => k === 'auto' ? '自动' : (k === st.model && st.label ? st.label : opt(k) || k || '默认').replace(/^Claude /, '');
   const hot = ls => { const h = ls.filter(l => l.pct >= 80).sort((a, b) => b.pct - a.pct)[0]; return h ? `<span class="mh">${esc(h.name)}已用 ${h.pct}%</span>` : ''; };
   const fableUse = ls => { const l = ls.find(x => x.name === '本周 Fable'); return l && l.pct != null ? `<span class="mh${l.pct >= 80 ? '' : ' cool'}">本周已用 ${l.pct}%</span>` : ''; };
   const ok = '<svg class="ok" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10" stroke="currentColor" fill="none" stroke-width="2.2"/></svg>';
-  const gptCur = st.engine_model || (modelOpts.find(m => m[0] === 'gpt') || [])[2] || codexModels[0]?.[0];
-  const gptRows = () => (codexModels.length ? codexModels : [['', opt('gpt')]]).map(([id, t]) => `<button class="mo ${st.model === 'gpt' && (!id || id === gptCur) ? 'on' : ''}" data-m="gpt" data-em="${esc(id)}"><span class="tx"><b>${esc(t)}</b></span>${ok}</button>`).join('');
   const row = k => `<button class="mo ${k === st.model ? 'on' : ''}" data-m="${esc(k)}"><span class="tx"><b>${esc(k === 'auto' ? '自动 · 按分工表' : label(k))}${k === 'fable' ? fableUse(limits) : ''}</b></span>${ok}</button>`;
   // 别家助手（走 ACP 的 Kimi 等）：每家一组、一行；开对话时选，对话里不换
-  const alt = modelOpts.map(m => m[0]).filter(k => !['opus', 'sonnet', 'haiku', 'fable', 'gpt', 'gpt-6-luna'].includes(k));
+  const alt = modelOpts.map(m => m[0]).filter(k => !['opus', 'sonnet', 'haiku', 'fable', 'gpt'].includes(k));
   const altRows = ks => ks.length ? `<div class="lb">其他助手</div>${ks.map(row).join('')}` : '';
-  const claude = modelOpts.map(m => m[0]).filter(k => !['gpt', 'gpt-6-luna'].includes(k) && !alt.includes(k));
+  const claude = modelOpts.map(m => m[0]).filter(k => !['gpt'].includes(k) && !alt.includes(k));
   if (!isNew && st.model && st.model !== 'gpt' && !alt.includes(st.model) && !claude.includes(st.model)) claude.push(st.model);
   const gptChat = !isNew && st.model === 'gpt', altChat = !isNew && alt.includes(st.model);
-  const list = isNew ? (me.role === 'admin' ? row('auto') : '') + `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}${modelOpts.some(m => m[0] === 'gpt') ? `<div class="lb">GPT${hot(limitsGpt)}</div>${gptRows()}${!codexModels.some(m => m[0] === 'gpt-6-luna') && opt('gpt-6-luna') ? row('gpt-6-luna') : ''}` : ''}` + altRows(alt)
-    : gptChat ? `<div class="lb">GPT${hot(limitsGpt)}</div>${gptRows()}`
+  const list = isNew ? (me.role === 'admin' ? row('auto') : '') + `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}${modelOpts.some(m => m[0] === 'gpt') ? `<div class="lb">GPT${hot(limitsGpt)}</div>${row('gpt')}` : ''}` + altRows(alt)
+    : gptChat ? `<div class="lb">GPT${hot(limitsGpt)}</div>${row('gpt')}`
     : altChat ? altRows([st.model])
     : `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}`;
   const ename = (EFFORT_OPTS.find(e => e[0] === st.effort) || [, st.effort === '' ? '默认' : '中'])[1];
@@ -41,18 +44,39 @@ function renderModel(st, onPick, isNew) {
   $('#mp').onclick = e => { e.stopPropagation(); mpOpen = !mpOpen; renderModel(st, onPick, isNew); };
   el.querySelectorAll('[data-m],[data-e]').forEach(b => b.onclick = e => {
     e.stopPropagation();
-    if (b.dataset.m) { st.model = b.dataset.m; delete st.label; if (b.dataset.em) st.engine_model = b.dataset.em; else delete st.engine_model; mpOpen = false; } else st.effort = b.dataset.e;
+    if (b.dataset.m) { st.model = b.dataset.m; delete st.label; mpOpen = false; } else st.effort = b.dataset.e;
     onPick(st); renderModel(st, onPick, isNew);
   });
 }
-// 菜单跟着按钮弹出时，朝空间大的一侧展开，高度不超过那一侧的可见空间（窗口矮、新对话页按钮靠下都不再超框）
+// 以顶栏下沿和可见视口为边界。空间不足时由菜单内部滚动。
 function fitModelMenu(m) {
-  if (!m || getComputedStyle(m).position !== 'absolute') return;
-  const r = m.parentElement.getBoundingClientRect(), vh = window.visualViewport ? visualViewport.height : innerHeight;
-  const below = vh - r.bottom - 16, above = r.top - 16, need = m.scrollHeight, down = below >= need || below > above;
+  if (!m) return;
+  const vv = window.visualViewport;
+  const viewportTop = vv?.offsetTop ?? 0;
+  const headerBottom = m.closest('.main')?.querySelector('.head')?.getBoundingClientRect().bottom ?? 0;
+  const top = Math.max(viewportTop, headerBottom) + 8;
+  const bottom = viewportTop + (vv?.height ?? innerHeight) - 8;
+  if (getComputedStyle(m).position === 'fixed') {
+    m.style.bottom = '';
+    const preferredBottom = m.getBoundingClientRect().bottom;
+    const menuBottom = Math.min(preferredBottom, bottom);
+    if (preferredBottom > bottom) {
+      m.style.bottom = `${parseFloat(getComputedStyle(m).bottom) + preferredBottom - bottom}px`;
+    }
+    m.style.maxHeight = `${Math.max(0, menuBottom - top)}px`;
+    return;
+  }
+  const anchor = m.parentElement.getBoundingClientRect();
+  const above = anchor.top - 12 - top;
+  const below = bottom - anchor.bottom - 10;
+  const down = below >= m.scrollHeight || below > above;
   Object.assign(m.style, down ? {top: 'calc(100% + 10px)', bottom: 'auto'} : {top: 'auto', bottom: 'calc(100% + 12px)'});
-  m.style.maxHeight = Math.max(160, (down ? below : above) - 10) + 'px';
+  m.style.maxHeight = `${Math.max(0, down ? below : above)}px`;
 }
+const refitOpenModelMenu = () => requestAnimationFrame(() => fitModelMenu($('#mpw .mmenu')));
+window.addEventListener('resize', refitOpenModelMenu);
+window.visualViewport?.addEventListener('resize', refitOpenModelMenu);
+window.visualViewport?.addEventListener('scroll', refitOpenModelMenu);
 document.addEventListener('click', e => { if (mpOpen && !e.target.closest('.mpw')) { mpOpen = false; mpRedraw && mpRedraw(); } });
 
 function headStatus() {

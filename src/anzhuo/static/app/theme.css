@@ -140,7 +140,7 @@ svg{stroke-width:1.6}
 .blank .mk{display:block;width:64px;height:64px;margin:0 auto 20px;border-radius:15px;overflow:hidden;box-shadow:0 8px 24px rgba(24,44,64,.14),inset 0 0 0 .5px rgba(255,255,255,.5)}
 .blank b{font-family:var(--fd);font-weight:300;font-size:28px;letter-spacing:.28em;margin:0 0 8px .28em}
 .newv h1{font-family:var(--fd);font-weight:300;font-size:var(--t6);letter-spacing:.06em;margin-bottom:24px}
-.opening{background:transparent}
+.opening{background:var(--sky) var(--bg);background-attachment:fixed}  /* 要盖住底下的新对话表单，不能透明，否则发出瞬间两层字叠在一起 */
 
 /* ── 正文 ── */
 .cl .md{line-height:1.85}
@@ -601,6 +601,26 @@ button.opt:active{background:var(--accsoft)}
 :root{--sky-top:#e2e9ee}
 @media (prefers-color-scheme:dark){:root{--sky-top:#2e3a45}}
 html,body{background:var(--sky) var(--sky-top);background-attachment:fixed}
+
+/* 2026-11-28 微调可读性：额度用完框、工作过程框。只加深边线与字色，不改形状和布局 */
+.limit{box-shadow:var(--glass-float),inset 0 0 0 1px rgba(143,98,12,.26);padding:16px 18px}
+.limit .q{font-weight:500;color:var(--ink);display:flex;align-items:center;gap:8px}
+.limit .q::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--amber-hi);box-shadow:0 0 0 3px var(--amber-soft),0 0 7px 1px var(--amber-glow)}
+.limit .lw{color:var(--ink);opacity:.72}
+.limit .pill{background:var(--plate-hi);color:var(--ink);box-shadow:inset 0 0 0 1px var(--hair)}
+.limit .pill.on{box-shadow:inset 0 0 0 1px var(--acc-hi)}
+.ptog{color:var(--ink);opacity:.78}
+.process-time{color:var(--mute)}
+.live .plist,.plist{background:var(--plate-hi);box-shadow:inset 0 0 0 1px var(--hair)}
+.pi.do .pt,.pi.think .pt{color:var(--ink);opacity:.8}
+.pi>svg{color:var(--acc)}
+.pi code.pd,.plist code{background:var(--knob-in);box-shadow:inset 0 0 0 1px var(--line);border-radius:var(--r1);padding:8px 10px;color:var(--ink)}
+@media (prefers-color-scheme:dark){.limit{box-shadow:var(--rim),inset 0 0 0 1px rgba(232,195,111,.28)}}
+/* 段落与“工作过程”之间的空白收小 */
+.process-summary{margin-bottom:4px}
+.process-summary .ptog,html.ipad .process-summary .ptog{min-height:30px;padding:2px 0}
+.cl>.md{margin-bottom:0} .cl>.md>:last-child{margin-bottom:0}
+.col>.process-summary{margin-top:-12px;margin-bottom:-6px}
 
 /* 进度留在可滚动的消息区外，手机上翻历史时依然可见。 */
 .work-status{flex:none;padding:4px max(16px,env(safe-area-inset-left)) 8px;border-bottom:1px solid var(--line);color:var(--ink);font-size:var(--t2)}

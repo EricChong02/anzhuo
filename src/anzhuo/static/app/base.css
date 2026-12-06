@@ -373,6 +373,9 @@ details.code summary .cpy{flex:none;margin:-4px -8px -4px 0}
 .usage .ql em{font-style:normal;color:var(--faint);margin-left:8px}
 .usage .usep{height:1px;background:var(--hair,var(--line));margin:2px 0}
 .relay.running{background:none;color:var(--mute);padding:2px 8px 6px}
+.relay .rt{flex:1;min-width:0}
+.relay .pill{margin:0;flex:none}
+.relay .icon-btn{flex:none;width:32px;height:32px}
 /* 回到这里 */
 .rwbody{font-size:var(--t3);color:var(--ink);padding:2px 12px 10px;line-height:1.6}
 .rwfile{display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-size:var(--t3)} .rwfile input{margin-top:5px;width:18px;height:18px;accent-color:var(--acc)}

@@ -36,7 +36,7 @@ def codex_bin() -> Path | None:
 
 def configured_model() -> str:
     """新会话未指定模型时，Codex 使用本机配置；只读取模型字段。"""
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    home = main_home()
     try:
         model = tomllib.loads((home / "config.toml").read_text()).get("model")
         return model if isinstance(model, str) else ""
@@ -46,6 +46,49 @@ def configured_model() -> str:
 
 class CodexError(RuntimeError):
     pass
+
+
+# 远窗自己的 Codex 目录：新开的 GPT 对话只记在这里，ChatGPT 客户端（读主目录）看不到。
+# 登录凭据与锁、全局规则、技能、插件链接到主目录；配置每次启动从主目录复制一份。
+SHARED_LINKS = ("auth.json", "auth.json.lock", "auth.lock", "AGENTS.md", "skills", "plugins")
+
+
+def main_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+
+
+def isolated_home() -> Path:
+    from .config import DATA_DIR
+    return DATA_DIR / "codex-home"
+
+
+def ensure_isolated_home(home: Path | None = None, main: Path | None = None) -> Path:
+    home, main = home or isolated_home(), main or main_home()
+    home.mkdir(parents=True, exist_ok=True)
+    for name in SHARED_LINKS:
+        src, dst = main / name, home / name
+        if not src.exists() and not src.is_symlink():
+            continue
+        if dst.is_symlink():
+            if os.readlink(dst) == str(src):
+                continue
+            dst.unlink()
+        elif dst.exists():   # 被写成了普通文件：挪开，免得两份登录各自续期互相作废
+            dst.rename(dst.with_name(dst.name + ".bak"))
+        dst.symlink_to(src)
+    try:
+        text = (main / "config.toml").read_text()
+        target = home / "config.toml"
+        if not target.exists() or target.read_text() != text:
+            target.write_text(text)
+    except OSError:
+        log.debug("复制 Codex 配置失败", exc_info=True)
+    return home
+
+
+def home_for(s) -> Path:
+    """对话用哪个 Codex 目录：远窗新开的（或还没开的）用独立目录；改用独立目录前就有的老对话留在主目录接着聊。"""
+    return isolated_home() if not getattr(s, "codex_id", None) or getattr(s, "codex_isolated", False) else main_home()
 
 
 MODELS_SEEN: dict[str, str] = {}   # Codex 能用的型号 → 显示名（启动时问一次 model/list；新的排前面）
@@ -60,7 +103,7 @@ async def probe_models() -> None:
         items = r.get("data") if isinstance(r, dict) else r
         MODELS_SEEN.clear()
         MODELS_SEEN.update({str(x["id"]): str(x.get("displayName") or x["id"]) for x in items or []
-                            if isinstance(x, dict) and x.get("id") and not x.get("hidden")})
+                            if isinstance(x, dict) and x.get("id") and "luna" not in str(x["id"]).lower() and not x.get("hidden")})
     except Exception:  # noqa: BLE001 - 问不到就只用 Codex 自己配置的
         log.debug("读 Codex 型号失败", exc_info=True)
     finally:
@@ -87,9 +130,6 @@ def limits_from(r: dict) -> dict:
     out = {}
     for key, name in (("primary", "five_hour"), ("secondary", "seven_day")):
         w = r.get(key) or {}
-        mins = w.get("windowDurationMins")
-        if mins:   # 按窗口时长归类：只有周额度的账号，primary 其实是 7 天窗口
-            name = "five_hour" if mins <= 360 else "seven_day"
         if w.get("usedPercent") is not None:
             at = w.get("resetsAt")
             t = time.localtime(at) if at else None   # 不用 %-m：Windows 的 strftime 不认
@@ -100,9 +140,11 @@ def limits_from(r: dict) -> dict:
 class CodexConn:
     def __init__(self, cwd: str, on_event: Callable[[str, dict], Awaitable[None] | None],
                  on_request: Callable[[str, dict], Awaitable[dict]] | None = None, tools: list[dict] | None = None,
-                 *, blocked_prefixes: tuple[str, ...] = ()):
+                 *, delegated: bool = False, blocked_prefixes: tuple[str, ...] = (), home: Path | None = None):
         self.cwd = cwd
+        self.home = home
         self.blocked_prefixes = blocked_prefixes
+        self.delegated = delegated
         self.tools = tools or []   # 交给 Codex 的自定义工具（dynamicTools，实验接口）；调用时走 item/tool/call 反过来问
         self.on_event = on_event
         self.on_request = on_request  # Codex 反过来问（跑命令要不要批准之类）：返回要回给它的结果
@@ -123,14 +165,18 @@ class CodexConn:
         exe = codex_bin()
         if not exe:
             raise CodexError("没找到 Codex：macOS 装 ChatGPT 桌面版，其他系统用 npm i -g @openai/codex 装好并登录")
+        isolated = isolated_home()
+        home = self.home or isolated
+        if home == isolated:
+            ensure_isolated_home(home)
+        self.home = home
         self.proc = await asyncio.create_subprocess_exec(
-            str(exe), "app-server", cwd=self.cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            str(exe), "app-server", cwd=self.cwd, env={**os.environ, "CODEX_HOME": str(home)}, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024)
         self._reader = self._spawn(self._read())
         self._spawn(self._drain())
         init = {"clientInfo": {"name": "anzhuo", "version": "1"}}
-        if self.tools or self.blocked_prefixes:   # 自定义工具和权限配置回执需要实验接口
-            init["capabilities"] = {"experimentalApi": True}
+        init["capabilities"] = {"experimentalApi": True}  # 持久隐藏分支、动态工具和权限回执
         await self.request("initialize", init)
         await self._send({"jsonrpc": "2.0", "method": "initialized"})
 
@@ -215,17 +261,43 @@ class CodexConn:
         # untrusted：除了只读的命令，跑之前都来问一声 —— 远窗自动放行，只把危险的（删、推、改库……）交给你点头
         common = {"cwd": self.cwd, "sandbox": "workspace-write", "approvalPolicy": "untrusted",
                   "config": {"sandbox_workspace_write": {"network_access": True}}, **({"model": model} if model else {})}
+        if self.delegated:
+            common["approvalPolicy"] = "on-request"
+            config = common["config"]
+            config.update(sandbox_workspace_write={"network_access": False, "writable_roots": [],
+                                                    "exclude_slash_tmp": True, "exclude_tmpdir_env_var": True},
+                          web_search="disabled", features={"multi_agent": False}, agents={"enabled": False})
+            try:
+                home = self.home or main_home()
+                servers = tomllib.loads((home / "config.toml").read_text()).get("mcp_servers", {})
+                config["mcp_servers"] = {name: {"enabled": False} for name in servers}
+            except (OSError, ValueError):
+                pass
         self._protect_directories(common)
         self._configure_memory(common)
         if thread_id:
             r = await self.request("thread/resume", {"threadId": thread_id, **common, "developerInstructions": instructions})
         else:
-            r = await self.request("thread/start", {**common, "developerInstructions": instructions,
+            r = await self.request("thread/start", {**common, "historyMode": "paginated", "developerInstructions": instructions,
                                                     **({"dynamicTools": self.tools} if self.tools else {})})
+            self._verify_protection(r)
+            parent = r["thread"]["id"]
+            # 空线程尚未落盘，先用一条内部消息建立分支起点。用户输入只发往隐藏分支。
+            await self.request("thread/inject_items", {"threadId": parent, "items": [{
+                "type": "message", "role": "developer",
+                "content": [{"type": "input_text", "text": "沿用当前对话的开发者指令。"}]}]})
+            r = await self._attached_fork(parent, {**common, "developerInstructions": instructions})
         self._verify_protection(r)
         self.thread_id = (r.get("thread") or {}).get("id") or thread_id or ""
         self.model = str(r.get("model") or "")
         return self.thread_id
+
+    async def _attached_fork(self, parent: str, params: dict) -> dict:
+        result = await self.request("thread/fork", {**params, "threadId": parent, "attachToSource": True})
+        thread = result.get("thread") or {}
+        if thread.get("attachedToThreadId") != parent or not thread.get("id") or thread["id"] == parent:
+            raise CodexError("Codex 未确认新对话已从普通列表隐藏，已停止本轮")
+        return result
 
     def _configure_memory(self, params: dict) -> None:
         if getattr(self, "manage_native_memory", False):
@@ -261,7 +333,7 @@ class CodexConn:
             "config": {"sandbox_workspace_write": {"network_access": True}}}
         self._protect_directories(params)
         self._configure_memory(params)
-        r = await self.request("thread/fork", params)
+        r = await self._attached_fork(thread_id, params)
         self._verify_protection(r)
         tid = (r.get("thread") or {}).get("id")
         if not tid or tid == thread_id:

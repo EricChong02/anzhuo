@@ -145,8 +145,6 @@ def run() -> int:
     if cfg.web_base and not any(a.get("hash") for a in web_accounts(cfg).values()):
         print("提示：网页还没设登录账号密码，现在谁也登录不了。运行 anzhuo passwd 设置。", file=sys.stderr)
     dt = DingTalk(cfg.client_id, read_secret(cfg.client_id)) if cfg.dingtalk_enabled else NoDingTalk()
-    from . import acp
-    acp.configure(cfg.acp)
     bridge = Bridge(cfg, dt)
     asyncio.run(bridge.run())
     return 0

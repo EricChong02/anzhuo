@@ -78,6 +78,7 @@ class Bridge:
         self.runner.recall_memory = self.memory_turns.lookup
         self.runner.memory_enabled = self.memory_turns.enabled
         self.runner.controls_native_memory = self.memory_turns.controls_native
+        self.runner.auto_title = True
         self.runner.on_usage = self._usage
         self.spend = LocalSpend(data_dir / "localspend.json")   # 本机全部 Claude Code 的消耗：换算周额度 % 用
         try:
@@ -200,7 +201,7 @@ class Bridge:
         await self.memory_turns.completed(s, turn)
         turn.original_text = turn.original_text or turn.final_text
         if not turn.is_error and translate.needs_translation(turn.final_text):
-            if done := await translate.to_chinese(turn.final_text):
+            if done := await translate.to_chinese(turn.final_text, purpose='translate_reply'):
                 turn.final_text, turn.translated = done
         title, body = report.build(s.label, turn, s.cwd, self._limits(s))
         if self.web.enabled:
@@ -225,6 +226,8 @@ class Bridge:
         self.registry.save()
         if await self.events.claim("turn_report", s, turn):
             return   # 别人接了，由它告诉你
+        if turn.via == "code_handoff":
+            return  # 留正常对话历史，回报由等待的主会话带回
         # 通知：你正开着这个对话看就都不发；不然先弹手机通知，弹不出去才用钉钉说一句（带链接）。
         # 钉钉里说的话、或没开网页时，照旧把完整结果发回钉钉。
         viewing = self.web.enabled and self.web.watching(s.num)
@@ -287,8 +290,7 @@ class Bridge:
         return done, None, []
 
     async def new_session(self, tokens: list[str], text: str, inc: Incoming, resolved: list[Path] | None = None,
-                          note: str = "", kind: str | None = None, model: str | None = None, effort: str | None = None,
-                          engine_model: str | None = None) -> None:
+                          note: str = "", kind: str | None = None, model: str | None = None, effort: str | None = None) -> None:
         """对外接口：按“新开 文件夹 …”的说法开一个新对话（解析文件夹、没给就用临时文件夹），再交给 start_session。"""
         resolved = list(resolved or [])
         rest = tokens[len(resolved):]
@@ -296,7 +298,7 @@ class Bridge:
             num = self.registry.reserve_num()
             cwd = folders.scratch_dir(self.cfg, num)
             return await self.start_session(num, cwd, [], text, inc, note=note or "（没指定文件夹，用了临时文件夹）", kind=kind,
-                                     model=model, effort=effort, engine_model=engine_model)
+                                     model=model, effort=effort)
         try:
             more, ambiguous, cands = await self._resolve_all(rest)
         except LookupError as e:
@@ -306,8 +308,7 @@ class Bridge:
             return await self.ding.ask_folder(ambiguous, cands, tokens=tokens, resolved=resolved, text=text, inc=inc,
                                               note=note, task_kind=kind)
         num = self.registry.reserve_num()
-        await self.start_session(num, resolved[0], resolved[1:], text, inc, note=note, kind=kind, model=model, effort=effort,
-                                 engine_model=engine_model)
+        await self.start_session(num, resolved[0], resolved[1:], text, inc, note=note, kind=kind, model=model, effort=effort)
 
     async def start_session(self, num: int, cwd: Path, add_dirs: list[Path], text: str, inc: Incoming, note: str = "",
                             kind: str | None = None, model: str | None = None, effort: str | None = None,
@@ -330,7 +331,7 @@ class Bridge:
             model, engine_model = MODELS.get(chosen.pick, chosen.pick), engine_model or chosen.model or None
             effort = effort or chosen.effort or None
         if engines.by_key(model or said_model) is engines.LUNA:
-            engine_model = engines.LUNA.key
+            engine_model = engines.CODEX.DEFAULT_MODEL
         alt = engines.engine_of(model or said_model)   # 选的是别家（GPT、Kimi 等）：换引擎，模型那一栏不再是 Claude 的型号
         if root and alt and not engines.get(alt).fenced_ok:   # 受限账号只用 Claude
             model = said_model = alt = None
@@ -343,7 +344,7 @@ class Bridge:
         where = folders.display(cwd) + "".join(f" ＋ {folders.display(p)}" for p in add_dirs)
         why = (f"分工表 · {KIND_CN.get(kind, '简单任务')}" + (f" · {chosen.note}" if chosen.note else "") if chosen
                else engines.get(s.engine).brand if alt else "你指定的")
-        effort = report.EFFORT_CN.get(s.effort or self.runner.default_effort, "默认")
+        effort = report.EFFORT_CN.get(s.effort or engines.get(s.engine).default_effort or self.runner.default_effort, "默认")
         meta = f"文件夹：{where}{note}\n\n模型：{report.model_name(s.model)}（{why}）· 深度{effort}"
         if not text and not inc.image_codes and not inc.files:
             if owner != "admin":
@@ -412,10 +413,7 @@ class Bridge:
         """对外接口：把一句话（连同图片、附件）交给已定好的对话 s。正在干活就插话，否则排队。
         网页、接力、扩展都经这里发话，不要绕过它直接碰 runner。"""
         s.awaiting, s.awaiting_kind, s.limit_until = "", "", 0.0
-        if text.strip() and text != COMPACT:
-            shown = text.split("\n\n（下面是引用的内容")[0].strip()
-            self.outgoing.setdefault(s.num, []).append({"t": time.time(), "text": shown})
-            self.outgoing[s.num] = self.outgoing[s.num][-10:]
+        shown = text.split("\n\n（下面是引用的内容")[0].strip()
         inbox = self.data_dir / "inbox" / str(s.num)
         stamp = f"{time.time():.0f}"
         images = [await self.dt.download(c, inbox / f"{stamp}-{i}.png") for i, c in enumerate(inc.image_codes)]
@@ -427,6 +425,9 @@ class Bridge:
                   personal=self.memory_turns.human(s, text, inc, images))
         self.work_at = time.time()
         ahead = self.runner.submit(s, job)
+        if shown and text != COMPACT:
+            self.outgoing.setdefault(s.num, []).append({"t": self.work_at, "text": shown})
+            self.outgoing[s.num] = self.outgoing[s.num][-10:]
         if ahead == -1:
             if inc.via != "dingtalk" and self.web.enabled:
                 return   # 网页里插的话网页上看得到，钉钉不再说一遍
@@ -455,8 +456,7 @@ class Bridge:
         asyncio.create_task(housekeeping.spend_loop(self))
         asyncio.create_task(housekeeping.value_loop(self))   # 每周“额度换来了什么”
         asyncio.create_task(self.jobs.loop())
-        if self.cfg.auto_title:
-            asyncio.create_task(self.runner.title_all(self.data_dir / "turns"))   # 旧对话补上短名字
+        asyncio.create_task(self.runner.title_all(self.data_dir / "turns"))   # 旧对话补上短名字
         from .codex import codex_bin, probe_models
         if codex_bin():   # 记下 Codex 能用哪些型号（Sol / Terra / Luna …），网页菜单用
             asyncio.create_task(probe_models())

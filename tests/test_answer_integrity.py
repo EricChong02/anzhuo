@@ -42,7 +42,8 @@ def test_history_keeps_all_final_blocks_and_messages():
         m('assistant', [{'type': 'text', 'text': '第一段'}, {'type': 'text', 'text': '第二段'}]),
         m('assistant', [{'type': 'text', 'text': '第三段'}])])[-1]
     assert out['text'] == '第一段\n\n第二段\n\n第三段'
-    assert out['updates'] == ['先查资料']
+    assert out['updates'] == [{'text': '先查资料', 'before': []}]
+    assert out['before'][0]['k'] == 'do'
     assert all(e['k'] != 'say' for e in out['process'])
 
 
@@ -80,11 +81,13 @@ def test_live_reply_order_around_multiple_interjections():
         {'kind': 'say', 'text': '收到第一次插话', 't': 4},
         {'kind': 'say', 'text': '收到第二次插话', 'phase': 'final_answer', 't': 6},
     ]
-    ordered = _insert_live_replies(items, timeline)
+    ordered, tail = _insert_live_replies(items, timeline)
     assert [e['text'] for e in ordered] == [
         '原任务', '先看原问题', '第一次插话', '收到第一次插话', '第二次插话', '收到第二次插话',
     ]
     assert ordered[4]['pending']
+    assert [e['text'] for e in ordered[3]['before']] == ['助手内部回报']
+    assert tail == []
 
 
 def test_codex_uses_all_final_blocks_even_if_commentary_follows(tmp_path, monkeypatch):
@@ -152,7 +155,7 @@ def test_live_progress_keeps_main_messages_after_tools_start():
         {'k': 'say', 'text': '助手内部回报', 'sub': '助手'},
         {'k': 'think', 'text': '思考摘要'},
     ])
-    assert updates == ['正在核对原件']
+    assert updates == [{'text': '正在核对原件', 'before': []}]
     assert [e['text'] for e in process] == ['打开资料', '助手内部回报', '思考摘要']
 
 
@@ -160,12 +163,13 @@ def test_codex_archive_keeps_interjections_in_order_without_repeating_the_final(
     from anzhuo.web import Web
 
     long_update = '正在核对资料。' * 300
-    dialogue, process = Web('http://x', 0, tmp_path)._codex_dialogue([
+    dialogue, before, process = Web('http://x', 0, tmp_path)._codex_dialogue([
         {'kind': 'you', 'text': '核对资料'},
         {'kind': 'say', 'phase': 'commentary', 'text': long_update},
         {'kind': 'do', 'text': '查看附件'},
         {'kind': 'you', 'text': '也看看第二份附件'},
         {'kind': 'say', 'phase': 'commentary', 'text': '第二份也已查看'},
+        {'kind': 'do', 'text': '跑最后的测试'},
         {'kind': 'say', 'phase': 'final_answer', 'text': '已经填完'},
         {'kind': 'say', 'text': '助手回报', 'sub': '查找助手'},
     ], '已经填完')
@@ -173,7 +177,9 @@ def test_codex_archive_keeps_interjections_in_order_without_repeating_the_final(
         ('you', '核对资料'), ('progress', long_update), ('you', '也看看第二份附件'),
         ('progress', '第二份也已查看'),
     ]
-    assert [(entry['k'], entry['text']) for entry in process] == [('do', '查看附件'), ('say', '助手回报')]
+    assert dialogue[-1]['before'] == [{'k': 'do', 'text': '查看附件'}]
+    assert before == [{'k': 'do', 'text': '跑最后的测试'}]
+    assert [(entry['k'], entry['text']) for entry in process] == [('say', '助手回报')]
 
 
 def test_claude_archive_does_not_repeat_replies_from_before_an_interjection():
@@ -186,3 +192,54 @@ def test_claude_archive_does_not_repeat_replies_from_before_an_interjection():
     }])
     assert [it['text'] for it in items] == ['第一段回复', '中途插话', '第二段回复']
     assert items[-1]['tid'] == '1-1'
+
+
+def test_progress_translation_detects_short_notes_and_keeps_identifiers(monkeypatch):
+    monkeypatch.setattr(translate, 'enabled', True)
+    source = "Now move `exportGrades` out of `initClassReview`."
+    assert translate.needs_translation("I'll use the same temp-folder guard pattern.")
+    assert translate.needs_translation(source)
+    assert not translate.needs_translation("相关函数 `initClassReview`")
+    assert not translate.needs_translation("Visual Studio Code")
+
+    async def chat(system, text, **kw):
+        import re
+
+        slots = re.findall(r'⟦KEEP_\d+⟧', text)
+        assert len(slots) == 2 and 'exportGrades' not in text
+        return f'现在将 {slots[0]} 从 {slots[1]} 中移出。'
+
+    monkeypatch.setattr(helpers, 'luna_text', chat)
+    result = asyncio.run(translate.to_chinese(source))
+    assert result == ('现在将 `exportGrades` 从 `initClassReview` 中移出。', helpers.LUNA_MODEL)
+    monkeypatch.setattr(helpers, 'luna_text', AsyncMock(return_value='现在移出这个函数。'))
+    assert asyncio.run(translate.to_chinese(source)) is None
+
+
+def test_multi_paragraph_translation_is_one_request(monkeypatch):
+    calls = []
+    async def chat(system, text, **kw):
+        calls.append((text, kw.get('purpose')))
+        return '<<<1>>>\n我先看看这个文件。\n\n<<<2>>>\n然后运行测试，看看哪里失败。'
+    monkeypatch.setattr(helpers, 'luna_text', chat)
+    src = 'Let me check the file first and then look at it carefully.\n\n中间已有中文。\n\nThen I will run the tests to see what fails in this project.'
+    result, model = asyncio.run(translate.to_chinese(src, purpose='translate_reply'))
+    assert len(calls) == 1 and calls[0][1] == 'translate_reply'
+    assert result == '我先看看这个文件。\n\n中间已有中文。\n\n然后运行测试，看看哪里失败。'
+
+
+def test_bad_batch_falls_back_to_per_paragraph(monkeypatch):
+    calls = []
+    async def chat(system, text, **kw):
+        calls.append(text)
+        return '只有一段没有编号的译文，内容完整。' if '<<<1>>>' in text else '这是逐段翻译的译文，内容完整。'
+    monkeypatch.setattr(helpers, 'luna_text', chat)
+    src = 'Let me check the file first and then look at it carefully.\n\nThen I will run the tests to see what fails in this project.'
+    result = asyncio.run(translate.to_chinese(src))
+    assert len(calls) == 3 and result[0] == '这是逐段翻译的译文，内容完整。\n\n这是逐段翻译的译文，内容完整。'
+
+
+def test_batch_with_lost_slot_keeps_original(monkeypatch):
+    monkeypatch.setattr(helpers, 'luna_text', AsyncMock(return_value='<<<1>>>\n丢了标记的译文。\n\n<<<2>>>\n也丢了标记。'))
+    src = 'Open `a.py` and then check the whole result carefully today.\n\nThen compare `b.py` with the previous version of it in this project.'
+    assert asyncio.run(translate.to_chinese(src)) is None

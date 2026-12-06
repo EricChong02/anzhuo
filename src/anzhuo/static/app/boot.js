@@ -78,7 +78,7 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
   const desktop = () => tablet || matchMedia('(min-width:821px) and (pointer:fine)').matches && !root.classList.contains('ipad');
   const read = k => { try { return localStorage.getItem(prefPrefix + k); } catch (_) { return null; } };
   const save = (k, v) => { try { localStorage.setItem(prefPrefix + k, v); } catch (_) {} };
-  root.classList.toggle('command-send', read('commandSend') === 'true');
+  root.classList.toggle('command-send', tablet ? read('commandSend') !== 'false' : read('commandSend') === 'true');
   if (tablet) root.style.setProperty('--sidebar-width', '280px');
   const width = Number(read('sidebar'));
   if (width >= 240 && width <= 420) root.style.setProperty('--sidebar-width', width + 'px');
@@ -97,7 +97,7 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
     const previous = document.activeElement;
     const el = document.createElement('div'); el.className = 'sheet desktop-dialog'; el.id = 'desktopDialog';
     el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'desktopTitle');
-    el.innerHTML = `<div class="box"><h2 id="desktopTitle">${tablet ? 'iPad 使用' : '桌面使用'}</h2><p>拖动侧栏右边缘调整宽度，双击恢复。文件和截图可拖进对话，截图也可直接粘贴。</p><label class="send-preference"><input type="checkbox" ${root.classList.contains('command-send') ? 'checked' : ''}>用 ⌘Enter 发送，Enter 换行</label><p>默认 Enter 发送，⌘Enter 或 Shift Enter 换行；可在这里切换。${tablet ? '窄窗口返回列表可保留草稿。' : ''}此设置只保存在当前浏览器。</p><dl><dt>搜索对话</dt><dd>⌘K</dd><dt>新建对话</dt><dd>⌘⇧O</dd><dt>收起 / 展开侧栏</dt><dd>⌘⇧L</dd><dt>上 / 下一个对话</dt><dd>⌘↑ / ⌘↓（输入框外）</dd><dt>回到输入框</dt><dd>⌘⇧I</dd><dt>桌面使用帮助</dt><dd>⌘/</dd></dl><button>关闭</button></div>`;
+    el.innerHTML = `<div class="box"><h2 id="desktopTitle">${tablet ? 'iPad 使用' : '桌面使用'}</h2><p>拖动侧栏右边缘调整宽度，双击恢复。文件和截图可拖进对话，截图也可直接粘贴。</p><label class="send-preference"><input type="checkbox" ${root.classList.contains('command-send') ? 'checked' : ''}>用 ⌘Enter 发送，Enter 换行</label><p>${tablet ? 'iPad 默认 Enter 换行，⌘Enter 发送；可在这里切换。窄窗口返回列表可保留草稿。' : '默认 Enter 发送，Shift Enter 换行。'}此设置只保存在当前浏览器。</p><dl><dt>搜索对话</dt><dd>⌘K</dd><dt>新建对话</dt><dd>⌘⇧O</dd><dt>收起 / 展开侧栏</dt><dd>⌘⇧L</dd><dt>上 / 下一个对话</dt><dd>⌘↑ / ⌘↓（输入框外）</dd><dt>回到输入框</dt><dd>⌘⇧I</dd><dt>桌面使用帮助</dt><dd>⌘/</dd></dl><button>关闭</button></div>`;
     document.body.appendChild(el);
     const close = () => { el.remove(); if (previous?.isConnected) previous.focus(); };
     el.querySelector('input').onchange = e => { root.classList.toggle('command-send', e.target.checked); save('commandSend', e.target.checked); };

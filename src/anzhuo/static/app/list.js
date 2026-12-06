@@ -1,6 +1,6 @@
 // 只给 GPT 做的对话在状态行前标个灰色小字；Claude 是默认的，不标，列表就干净
 const engTag = e => e === 'codex' ? '<span class="eng" title="用 Codex 做的">Codex</span>'
-  : e && e !== 'claude' ? `<span class="eng" title="用 ${esc(e)} 做的">${({kimi: 'Kimi', deepseek: 'DeepSeek'})[e] || esc(e)}</span>` : '';
+  : e && e !== 'claude' ? `<span class="eng" title="用 ${esc(e)} 做的">${({kimi: 'Kimi', gemini: 'Gemini', deepseek: 'DeepSeek'})[e] || esc(e)}</span>` : '';
 // 总管（super_agent）：给总管的消息开头的标记；“期间的情况”拆成一张折叠卡，后面的话照常显示
 const SA_TAGS = ['【回报】', '【退回】', '【要用户定】', '【重启】'];
 function saSplit(it) {
@@ -335,7 +335,8 @@ async function loadSessions() {
     if (request < sessionsApplied) return;
     sessionsApplied = request;
     if (d.me) { me = d.me; document.documentElement.classList.toggle('fenced', me.role === 'user'); }
-    sessions = d.sessions; folders = d.folders; autoWhere = d.auto_where !== false; limits = d.limits || []; limitsGpt = d.limits_gpt || []; hasGpt = !!d.has_gpt; codexModels = d.codex_models || []; modelOpts = d.models || modelOpts;
+    sessions = d.sessions; folders = d.folders; autoWhere = d.auto_where !== false; limits = d.limits || []; limitsGpt = d.limits_gpt || []; hasGpt = !!d.has_gpt;
+    modelOpts = (d.models || modelOpts).filter(([id]) => !/luna/i.test(id));
     XE.emit('sessions', d); renderSide(); renderQuota(); headStatus(); watchStatus();
     if (d.task_grouping && me.role === 'admin' && sessions.some(s => !s.task_group)) organizeTasks();
   }

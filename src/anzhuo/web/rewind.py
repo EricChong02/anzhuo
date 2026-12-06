@@ -23,8 +23,8 @@ class RewindMixin:
         if rec.get("codex_turn_id"):
             return rec["codex_turn_id"]
         # 老记录没有原生轮次编号时，只按唯一、接近的开始时间核验，不猜序号。
-        from ..codex import CodexConn
-        conn = CodexConn(s.cwd, lambda *a: None)
+        from ..codex import CodexConn, home_for
+        conn = CodexConn(s.cwd, lambda *a: None, home=home_for(s))
         try:
             await conn.start()
             result = await conn.request("thread/read", {"threadId": s.codex_id, "includeTurns": True})
@@ -60,7 +60,7 @@ class RewindMixin:
             now = time.time()
             s = Session(num=b.registry.reserve_num(), name=p.name[:8] + "·分叉", cwd=p.cwd, owner=p.owner, root=p.root,
                         add_dirs=list(p.add_dirs), engine=p.engine, model=p.model, effort=p.effort,
-                        codex_id=p.codex_id if to else None, codex_records=kept, codex_cut_turn=cut,
+                        codex_id=p.codex_id if to else None, codex_isolated=p.codex_isolated if to else False, codex_records=kept, codex_cut_turn=cut,
                         fork_from=p.num, forking=bool(to), rewind_at=to,
                         rewind_note=f"从 #{p.num}「{p.name}」分叉", renamed=True, titled=True, seen=now, updated=now)
             b.registry.add(s)

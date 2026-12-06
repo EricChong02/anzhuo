@@ -48,9 +48,9 @@ def test_choose_primary_backup_fallback(both, monkeypatch):
 
 def test_choose_respects_deepseek_block_and_fenced(both):
     c = Config(split=split.normalize({"simple": {"use": "deepseek", "backup": "haiku"}}), deepseek_block=["私密资料"])
-    assert split.choose(c, "simple", ["/x/notes"]).pick == LUNA.key
+    assert split.choose(c, "simple", ["/x/notes"]).pick == "gpt"
     got = split.choose(c, "simple", ["/x/私密资料/日记"])
-    assert got.pick == "haiku" and "私密资料" in got.note
+    assert got.pick == "gpt"
     assert split.choose(c, "simple", ["/x/notes"], fenced=True).pick == "haiku"   # 受限账号只用 Claude
 
 
@@ -58,7 +58,7 @@ def test_choose_within_named_engine(both):
     c = cfg(dev={"use": "gpt", "backup": "opus"})
     assert split.choose(c, "dev", engine="claude").pick == "opus"     # 点名 Claude：只在 Claude 里挑（用备选里的 Claude）
     assert split.choose(cfg(dev={"use": "gpt"}), "dev", engine="claude").pick == "sonnet"
-    assert split.choose(cfg(dev={"use": "sonnet"}), "dev", engine="deepseek").pick == LUNA.key
+    assert split.choose(cfg(dev={"use": "sonnet"}), "dev", engine="deepseek").pick == "gpt"
 
 
 def test_choose_by_quota(both):
@@ -106,7 +106,8 @@ def test_prefs_saves_split_and_drops_legacy(tmp_path):
         prefs.parse({"split": {"dev": {"use": "opus", "model": "gpt-5"}}}, cur)
     f = next(x for x in prefs.schema() if x["key"] == "split")
     assert [r[0] for r in f["rows"]] == ["design", "work", "dev", "simple"] and ["gpt", "GPT（Codex）"] in f["picks"]
-    assert LUNA.key in f["engine_models"]
+    assert LUNA.key not in f["engine_models"]
+    assert LUNA.key not in dict(f["picks"])
     assert Path(p).exists()
 
 
@@ -177,13 +178,11 @@ def test_claude_exhausted_uses_gpt_without_backup(both):
 
 
 @pytest.mark.parametrize("window", ["five_hour", "seven_day"])
-@pytest.mark.parametrize("used,expected", [(.799, "gpt"), (.8, LUNA.key), (.95, LUNA.key)])
-def test_work_switches_at_actual_eighty_percent(both, window, used, expected):
+@pytest.mark.parametrize("used,expected", [(.799, "gpt"), (.8, "gpt"), (.95, "gpt")])
+def test_work_keeps_gpt_across_eighty_percent(both, window, used, expected):
     c = cfg()
     got = split.choose(c, "work", limits_gpt={window: (used, None)}, levels={"gpt": "告急"})
-    assert got.pick == expected  # 速度预测告急不能让 79.9% 提前切换。
-    if expected == LUNA.key:
-        assert "额度已用" in got.note
+    assert got.pick == expected
     assert split.choose(c, "work", engine="gpt", limits_gpt={window: (used, None)}).pick == "gpt"
 
 
@@ -209,7 +208,7 @@ def test_auto_choice_refreshes_and_recovers_gpt(both):
         async def refresh():
             runner.limits_gpt = {"seven_day": (readings.pop(0), None)}
         runner.refresh_gpt_usage = refresh
-        assert (await split.auto_choose(bridge, "work")).pick == LUNA.key
+        assert (await split.auto_choose(bridge, "work")).pick == "gpt"
         bridge.quota_levels["gpt"] = "撞线"  # 刷新后的实际恢复读数优先于旧档位。
         assert (await split.auto_choose(bridge, "work")).pick == "gpt"
         # 点名模型时不读取、也不覆盖。
@@ -244,6 +243,6 @@ def test_new_work_session_and_explicit_models(both, tmp_path, monkeypatch, used)
             await b.start_session(n, tmp_path, [], text, inc, kind=kind, model=model)
             assert b.registry.get(n).engine == expected
             if text == "整理工作通知" and used >= .8:
-                assert b.registry.get(n).model == LUNA.key
+                assert b.registry.get(n).model in (None, CODEX.DEFAULT_MODEL)
         assert "你指定的" in submitted[-1]
     asyncio.run(go())

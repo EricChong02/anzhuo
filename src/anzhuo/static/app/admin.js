@@ -108,7 +108,7 @@ function drawUsage(col, d) {
   if ($('#acMore')) $('#acMore').onclick = () => { admAllConvs = true; drawUsage(col, d); };
   col.querySelectorAll('.ac[data-n]').forEach(b => b.onclick = () => openSession(+b.dataset.n));
   if (d.value?.md) col.insertAdjacentHTML('beforeend', `<div class="adm-h"><span>额度换来了什么 · 按周</span><span>${esc(ago(d.value.at))}更新</span></div>
-    <div class="plate adm-value"><div class="md">${md(d.value.md)}</div><p class="av-note">周报在本地统计。未分类的轮次标作“未判”，返工只统计已分类的轮次。出错和停下的统计跳过额度暂停。</p></div>`);
+    <div class="plate adm-value"><div class="md">${md(d.value.md)}</div><p class="av-note">返工：你指出上一轮没做对、做坏了、要改回或重做的话（含试课反馈），由 GPT Luna 逐句判；出错不含撞额度暂停；你中途叫停的单列，多半已做了一部分，不算白干；11-14 以前的对话记录不全，花费偏低。</p></div>`);
   drawChart(d);
 }
 // 每天一根柱子，按账号叠（主账号在下）；段与段之间留 2px 缝，只有顶端是圆角；悬停 / 点一下看当天
@@ -203,3 +203,5 @@ function pwSheet(account) {
   el.querySelector('#pwOk').onclick = save; inp.onkeydown = e => { if (e.key === 'Enter') save(); };
   el.querySelector('#pwNo').onclick = () => el.remove();
 }
+
+

@@ -30,7 +30,6 @@ class Config:
     watch_host: str = ""  # 可选：外网服务器的 ssh 别名，那边每分钟查在不在线，掉线发手机通知（scripts/server_watch.py）
     dingtalk_quiet: bool = True  # 钉钉只发结果（做完/等你定/出错、回答）；开工、收到、插话、工作台这些过程只在网页里看
     dingtalk: bool = True  # 老写法：false = 钉钉整个停用（client_id 还留着也不连）；新写法是不填 client_id
-    acp: dict[str, dict] = field(default_factory=dict)
     # ---- 文件夹 ----
     folders: dict[str, str] = field(default_factory=dict)  # 短名 → 路径；网页新对话的菜单和“新开 短名：…”都用它
     search_roots: list[str] = field(default_factory=lambda: list(DEFAULT_SEARCH_ROOTS))  # “新开 某个词：…”按名字找文件夹的范围
@@ -48,7 +47,6 @@ class Config:
     subagent_model: str = "sonnet"  # Claude 对话里派出的子代理默认用的模型；空 = 跟 Claude Code 默认（和主对话一样）
     reply_language: str = "简体中文"  # 让每个对话用什么语言回复；写成空字符串 = 不指定
     extra_instructions: str = ""  # 你自己追加给每个对话的固定要求（比如“做完小任务直接提交，不要问”）
-    auto_title: bool = False  # 允许发送请求与回复片段给 Luna 起短名字
     translate_english: bool = False  # 默认关闭。打开后，将回复及进度中的英文正文译成中文：只用 GPT-6 Luna，失败保留原文
     # ---- 安全与整理 ----
     auto_review: bool = False  # 危险命令交给 AI 审核员判断；false = 都等你点“允许”（默认）

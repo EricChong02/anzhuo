@@ -32,15 +32,17 @@ def test_week_report_rework_waste_and_costs():
     spot = "（试课反馈）《鸟》第 2 节「开场：教计算机认鸟」第 3 屏的第 1 步（共 2 步）（topics/bx1/b，节 id s2）：\n字小"
     turns = [_r(1, 1, 100, "做个封面"), _r(2, 1, 200, "不对，颜色错了"), _r(3, 2, 300, spot), _r(4, 2, 400, spot),
              _r(5, 2, 500, "继续", title="出错了", error="You've hit your 5-hour limit · resets 4am"),
-             _r(6, 3, 600, "做个表", title="停下了"), _r(7, 3, 700, RELAY_HEAD + "交接")]
+             _r(6, 3, 600, "做个表", title="停下了"), _r(7, 3, 700, RELAY_HEAD + "交接"),
+             _r(8, 3, 800, "再试", title="出错了", error="API Error: Connection dropped (ECONNRESET)")]
     v.mark_repeats(turns)
     assert [r.get("repeat") for r in turns[2:4]] == [False, True]
-    labels = {"1-1": "推进", "1-2": "返工", "2-3": "推进", "2-4": "返工", "2-5": "确认", "3-6": "推进", "3-7": "系统"}
-    costs = {"1-1": 1.0, "1-2": 1.0, "2-3": 2.0, "2-4": 2.0, "2-5": 1.0, "3-6": 2.0, "3-7": 1.0}
+    labels = {"1-1": "推进", "1-2": "返工", "2-3": "推进", "2-4": "返工", "2-5": "确认", "3-6": "推进", "3-7": "系统", "3-8": "推进"}
+    costs = {"1-1": 1.0, "1-2": 1.0, "2-3": 2.0, "2-4": 2.0, "2-5": 1.0, "3-6": 2.0, "3-7": 1.0, "3-8": 0.0}
     r = v.week_report(turns, labels, costs, {1: 1, 2: 2, 3: 3}, {1: "封面", 2: "鸟", 3: "表"}, 1.0, 50.0, 0, 1000)
-    assert r["said"] == 6 and r["tasks"] == 3 and r["cost"] == 10.0
+    assert r["said"] == 7 and r["tasks"] == 3 and r["cost"] == 10.0
     assert r["rework"] == 2 and r["rework_share"] == 30 and r["feedback"] == 2   # “不对”一轮 + 判为返工的那条试课反馈
-    assert r["wasted"] == 1 and r["wasted_share"] == 20          # 撞额度暂停不算白干，停下的算
+    assert r["wasted"] == 1 and r["wasted_share"] == 0           # 撞额度暂停、你叫停的都不算白干，连接断了算
+    assert r["stopped"] == 1 and r["stopped_share"] == 20
     assert r["relay"] == 1 and r["relay_share"] == 10
     assert r["top"][0]["name"] == "鸟" and r["top"][0]["pct"] == 5.0
     assert next(t for t in r["top"] if t["name"] == "表")["cost"] == 3.0   # 交接那轮也算进这件事
@@ -72,25 +74,23 @@ def test_markdown_marks_live_week_and_top_of_last_full_week():
     assert "返工 10%（花掉 5%）" in v.summary_line(full)
 
 
-def test_background_weekly_report_stays_local(tmp_path, monkeypatch):
-    import asyncio
-    import time
+def test_weekly_report_lands_in_a_fixed_thread_once_per_week(tmp_path):
+    import json
     from types import SimpleNamespace
+    from anzhuo import housekeeping
+    from anzhuo.sessions import Registry
 
-    import pytest
-    from anzhuo import housekeeping, value_report
-
-    week = (time.time() - 8 * 86400, time.time() - 7200)
-    monkeypatch.setattr(value_report, "weeks", lambda _: [week])
-    monkeypatch.setattr(value_report, "luna_ask", lambda *args: pytest.fail("后台统计不应联系 Luna"))
-    monkeypatch.setattr(value_report, "build", lambda data_dir, sessions, snaps, spend: [])
-    async def sleep(seconds):
-        if seconds != 120:
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr(housekeeping.asyncio, "sleep", sleep)
-    bridge = SimpleNamespace(data_dir=tmp_path, registry=SimpleNamespace(sessions={}),
-                             spend=SimpleNamespace(snaps=[]), web=SimpleNamespace(enabled=False))
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(housekeeping.value_loop(bridge))
-    assert (tmp_path / "value_report.json").is_file()
+    reg = Registry(tmp_path / "sessions.json")
+    b = SimpleNamespace(registry=reg, data_dir=tmp_path)
+    week = {"start": 1795000000, "end": 1795604800, "used_pct": 98, "tasks": 99, "per_task_mean": 1.0,
+            "rework_rate": 11, "rework_share": 7}
+    num = housekeeping.post_value_report(b, week, "| 表 |")
+    assert housekeeping.post_value_report(b, week, "| 表 |") == num   # 同一周不重复写
+    recs = list((tmp_path / "turns").glob(f"{num}-*.json"))
+    assert len(recs) == 1
+    r = json.loads(recs[0].read_text())
+    assert "返工 11%" in r["final_text"] and "| 表 |" in r["final_text"] and r["schedule_id"]
+    s = reg.get(num)
+    assert s.name == "每周额度报告" and s.engine == "codex"
+    assert housekeeping.post_value_report(b, {**week, "start": week["end"], "end": week["end"] + 604800}, "x") == num
+    assert len(list((tmp_path / "turns").glob(f"{num}-*.json"))) == 2   # 换周仍写进同一对话

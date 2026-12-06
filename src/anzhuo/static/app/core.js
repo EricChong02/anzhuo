@@ -71,7 +71,7 @@ function procHTML(list, pid, tid) {
     : e.k === 'say' ? `<div class="pi say">${ICON.say}<div class="pt md">${md(e.text)}</div></div>`
     : `<div class="pi do${e.sub ? ' sub' : ''}">${ICON.step}<span class="pt">${e.sub ? `<em class="who">${esc(e.sub)}</em>` : ''}<b>${esc(e.text)}</b>${e.detail && e.detail !== e.text ? `<code class="pd ${unclamp.has(ck(e.detail)) ? '' : 'clamp'}" data-c="${ck(e.detail)}">${esc(e.detail)}</code>` : ''}</span></div>`).join('')}${tid ? `<a class="pfull" href="/_x/t/${tid}" target="_blank">完整过程</a>` : ''}${pid === 'live' ? '<button class="pjump" type="button">↓ 回到底部</button>' : ''}</div>`;
 }
-let limitsGpt = [], hasGpt = false, codexModels = [];
+let limitsGpt = [], hasGpt = false;
 let limits = [], usageOpen = false, prevStatus = null, noticeTimer = null, noticeUntil = 0;
 
 function dismissNotice() {
@@ -127,9 +127,9 @@ function setOffline(off) {
   el.querySelector('button').onclick = () => resumeConnection();
   document.body.appendChild(el);
 }
-async function api(path, body) {
+async function api(path, body, options = {}) {
   let r;
-  try { r = await fetch('/_x/api/' + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {}); }
+  try { r = await fetch('/_x/api/' + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : options); }
   catch (e) { setOffline(true); throw e; }
   if (r.status === 401) { clearThreads(); location.href = '/_x/login?next=' + encodeURIComponent('/_x/' + location.hash); throw new Error('login'); }
   if (r.status === 502 || r.status === 503 || r.status === 504) { setOffline(true); throw new Error('offline'); }

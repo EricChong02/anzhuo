@@ -38,6 +38,7 @@ class Engine:
     label = ""         # 显示名：Claude / GPT / Kimi
     tool = ""          # 干活的工具（GPT 是 Codex 在干）；空 = 就是它自己
     key = ""           # 选它用的键（网页模型菜单、话里“用 gpt”）
+    default_effort: str | None = None
     pick_model = ""    # 型号怎么选：menu = 远窗的型号表（opus…，存全名）；own = 它自己报的型号；空 = 不选，用它自己配置的
     history = "records"   # 对话记录在哪：transcript = 引擎自己的会话记录（~/.claude）；records = 远窗的每轮记录
     can_steer = False   # 干活中途能插话
@@ -115,10 +116,7 @@ LINK = re.compile(r"\[([^\]]+)\]\((file://[^\n)]+|/[^)\s]+|~/[^)\s]+|[A-Za-z]:[\
 def _local_path(raw: str) -> str:
     raw = raw.strip("`'\"")
     if raw.lower().startswith("file://"):
-        try:
-            parsed = urlsplit(raw)
-        except ValueError:
-            return ""
+        parsed = urlsplit(raw)
         if parsed.netloc and parsed.netloc.lower() != "localhost":
             return ""
         path = unquote(parsed.path)

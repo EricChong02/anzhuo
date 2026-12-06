@@ -91,7 +91,6 @@ FIELDS: list[Field] = [
     Field("default_effort", "思考深度", "模型", "select", "新对话默认想多深；对话里可以单独改", options=()),
     Field("reply_language", "回复语言", "回复", "text", "留空不指定", check=_short(20)),
     Field("extra_instructions", "固定要求", "回复", "textarea", "每个对话都会照做，比如“小改动做完直接提交，不用问我”", check=_short(LONG)),
-    Field("auto_title", "自动给对话起名", "自动", "bool", "将请求和回复各最多 400 字交给 GPT-6 Luna 起名。重启时会补上旧对话的标题。"),
     Field("translate_english", "英文正文译成中文", "回复", "bool", "将回复和进度中的英文正文交给 GPT-6 Luna 翻译。翻译失败时显示原文。"),
     Field("folders", "常用文件夹", "文件夹", "folders", "新对话菜单和“新开 短名：…”用它。一行一个：短名 = 路径", check=_folders),
     Field("deepseek_block", "不让 GPT-6 Luna 碰的文件夹", "文件夹", "lines", "一行一个文件夹名（前缀匹配）：在这里面不开 GPT-6 Luna，Luna 对话也读不到"),

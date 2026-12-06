@@ -14,8 +14,7 @@ from .. import quota, schedules, usage, task_groups
 from ..sessions import Session
 from ..folders import display, readable
 from ..report import LIMIT_CN
-from .. import codex as codex_conn
-from .common import DESK_FRESH, display_model, model_options, work_progress
+from .common import DESK_FRESH, model_options, work_progress
 
 log = logging.getLogger(__name__)
 
@@ -125,16 +124,15 @@ class ListingMixin:
         me = {"name": acct, "role": self.role(acct), "root": display(Path(self.root_of(acct)).expanduser()) if fenced else "",
               "default_model": self.accounts.get(acct, {}).get("default_model", "auto"),
               "default_effort": self.accounts.get(acct, {}).get("default_effort", "")}
-        if fenced and (module := next((e for e in self.exts if e.name == "course"), None)):
-            if course := module.account_course(request):
-                me["course_url"] = "/studio-preview.html?course=/workspace/" + course + "/course.json"
+        course = self.accounts.get(acct, {}).get("course")
+        if fenced and course:
+            me["course_url"] = "/studio-preview.html?course=/workspace/" + course + "/course.json"
         extra = {} if fenced else await asyncio.to_thread(self._ext_data, "sessions_extra", rows)   # 扩展可能要翻文件
         from ..app import router
         return web.json_response({"sessions": rows, "ext": extra, "me": me,
                                   "folders": [] if fenced else list(b.cfg.folders),
                                   "current": None if fenced else b.registry.current,
                                   "models": [m for m in model_options() if not fenced or m[0] in self.accounts.get(acct, {}).get("allowed_models", ("opus", "sonnet", "haiku", "fable"))],
-                                  "codex_models": [] if fenced else [[k, display_model(k)] for k in codex_conn.MODELS_SEEN],
                                   "limits": self._limits(b.runner.limits) if not fenced else self._my_limits(acct),
                                   "limits_gpt": [] if fenced else self._limits(getattr(b.runner, "limits_gpt", {})),
                                   "recent": [] if fenced else self._recent_folders(), "last_folder": "" if fenced else self._last_folder(),

@@ -101,9 +101,9 @@ def test_thread_history():
     items = thread.history(msgs)
     assert items == [{"who": "note", "text": "（更早的对话内容已压缩）"},
                      {"who": "you", "text": "[图片]\n把封面标题改大"},
-                     {"who": "claude", "text": "改好了", "steps": 2, "updates": ["我先看看"],
-                      "process": [{"k": "do", "text": "看 文件", "detail": ""},
-                                  {"k": "do", "text": "改 文件", "detail": ""}]},
+                     {"who": "claude", "text": "改好了", "steps": 0, "updates": [{"text": "我先看看", "before": []}],
+                      "before": [{"k": "do", "text": "看 文件", "detail": ""},
+                                 {"k": "do", "text": "改 文件", "detail": ""}], "process": []},
                      {"who": "you", "text": "好的"}]
     thread.attach_records(items, [{"id": "6-1", "title": "做完了", "links": [{"label": "预览", "url": "/p"}]}])
     assert items[2]["tid"] == "6-1" and items[2]["links"] == [{"label": "预览", "url": "/p"}]
@@ -180,7 +180,7 @@ def test_chat_api(tmp_path, monkeypatch):
             t7 = await (await c.get("/_x/api/thread/7")).json()
             assert t7["live"]["steps"] == ["看 a", "跑命令：du"] and t7["decision"] is None
             assert t7["live"]["progress"] == "已记录 2 项操作"
-            assert t7["usage"] == {"model": "默认模型", "effort": "中", "context": None, "mkey": "", "ekey": "medium", "compacting": "", "busy": True, "tokens": None, "relay": None, "has_quota": True, "emodel": ""}
+            assert t7["usage"] == {"model": "默认模型", "effort": "中", "context": None, "mkey": "", "ekey": "medium", "compacting": "", "busy": True, "tokens": None, "relay": None, "has_quota": True}
             png = "data:image/png;base64," + __import__("base64").b64encode(b"\x89PNG").decode()
             r = await (await c.post("/_x/api/send", json={"num": 7, "text": "顺便看看桌面", "images": [png]})).json()
             assert r == {"ok": True, "injected": True}
@@ -190,11 +190,38 @@ def test_chat_api(tmp_path, monkeypatch):
             sent_at = b.outgoing[7][-1]["t"]
             turn.timeline.extend([
                 {"kind": "say", "text": "正在清理下载", "t": sent_at - 1},
+                {"kind": "do", "text": "查看桌面", "t": sent_at + .5},
                 {"kind": "say", "text": "收到，也看桌面", "t": sent_at + 1},
+                {"kind": "do", "text": "继续查下载", "t": sent_at + 1.5},
             ])
             t7 = await (await c.get("/_x/api/thread/7")).json()
             assert [it["text"] for it in t7["items"]] == ["正在清理下载", "顺便看看桌面", "收到，也看桌面"]
             assert t7["items"][1]["pending"]  # 记录里还没有，也先显示
+            assert t7["items"][2]["before"] == [{"k": "do", "text": "查看桌面"}]
+            assert t7["live"]["process"] == [{"k": "do", "text": "继续查下载"}]
+
+            from anzhuo import translate
+
+            en = "I'll check the file."
+            ready = asyncio.Event()
+            async def zh(text, **kw):
+                assert text == en and kw == {'purpose': 'translate_web'}
+                await ready.wait()
+                return "我会检查这个文件。", "DeepSeek"
+
+            with monkeypatch.context() as m:
+                m.setattr(translate, "enabled", True)
+                m.setattr(translate, "to_chinese", zh)
+                turn.timeline.append({"kind": "say", "text": en, "t": sent_at + 2})
+                pending_zh = await (await c.get("/_x/api/thread/7")).json()
+                assert pending_zh["items"][-1]["wait"] and pending_zh["items"][-1]["text"] == ""
+                signature = w._sig_thread(7)
+                ready.set()
+                await asyncio.sleep(0)
+                assert w._sig_thread(7) != signature
+                translated = await (await c.get("/_x/api/thread/7")).json()
+                assert translated["items"][-1]["text"] == "我会检查这个文件。"
+                assert turn.timeline[-1]["text"] == en
             before = (w._sig_sessions(), w._sig_thread(7))
             turn.plan = [{"text": "找大文件", "status": "pending"}, {"text": "检查目录", "status": "pending"},
                          {"text": "核对结果", "status": "doing"}]
@@ -488,6 +515,7 @@ def test_model_names_follow_configuration(tmp_path, monkeypatch):
     (tmp_path / "config.toml").write_text('model = "gpt-6.1-sol"\n')
     monkeypatch.setitem(MODELS, "opus", "claude-opus-7-2")
     opts = dict(model_options())
+    assert "gpt-6-luna" not in opts
     assert opts["opus"] == "Claude Opus 7.2"
     assert opts["gpt"] == "GPT-6.2 Sol"  # 远窗默认独立于桌面 Codex 配置
     assert opts["fable"] == "Claude Fable 5.2"
@@ -1098,7 +1126,54 @@ def test_thread_clears_merged_inserted_messages_without_clearing_a_later_send(tm
         assert not any(item.get("pending") for item in result["items"])
         assert not outgoing
 
+        # 停止时排队消息可能没有进入历史。等名额时保留，真正空闲后清掉。
+        outgoing.append({"text": "换Astra做", "t": now})
+        runner.turns.clear()
+        runner.queued = lambda _: [NS(text="换Astra做", parts=[])]
+        result = json.loads((await w._api_thread(request)).text)
+        assert result["items"][-1]["pending"] and result["queue"] == ["换Astra做"]
+        runner.busy = lambda _: False
+        runner.queued = lambda _: []
+        result = json.loads((await w._api_thread(request)).text)
+        assert not outgoing
+        assert not any(item.get("pending") for item in result["items"])
+
     asyncio.run(go())
+
+
+def test_idle_thread_clears_only_messages_acknowledged_before_the_read():
+    import subprocess
+    import anzhuo
+
+    source = (Path(anzhuo.__file__).parent / "static/app/thread-load.js").read_text()
+    load = source[source.index("let threadRequested"):source.index("function shrink")]
+    program = """
+const assert = require('node:assert/strict');
+const sel = 1, document = {hidden: false}, matchMedia = () => ({matches: false});
+const feed = {}, $ = () => feed, getSelection = () => null, sessions = [];
+const old = {text: '换Astra做', acked: true}, sending = {text: '继续'};
+const pending = {1: [old, sending]}, searchHit = null;
+let lastKey = '', release, busy = true;
+const api = () => new Promise(resolve => {
+  release = () => resolve({num: 1, items: [], usage: {busy}});
+});
+const cacheThread = () => {}, renderThread = () => {};
+""" + load + """
+(async () => {
+  let read = loadThread();
+  release(); await read;
+  assert.deepEqual(pending[1], [old, sending]);
+  busy = false;
+  read = loadThread();
+  sending.acked = true;
+  release(); await read;
+  assert.deepEqual(pending[1], [sending]);
+  read = loadThread();
+  release(); await read;
+  assert.deepEqual(pending[1], []);
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+    subprocess.run(["node", "-e", program], check=True, capture_output=True, text=True)
 
 
 def test_thread_browser_reconciles_merged_messages_with_local_pending():
@@ -1315,3 +1390,17 @@ def test_search_jumps_to_old_relay_message(tmp_path):
             await c.close()
 
     asyncio.run(go())
+
+
+def test_translation_cache_evicts_least_recently_used(tmp_path, monkeypatch):
+    from anzhuo import translate
+    from anzhuo.web import threads
+    monkeypatch.setattr(translate, "enabled", True)
+    import hashlib
+    w = Web("http://x.example", 0, tmp_path)
+    old = "Let me check the first file and then run the tests here"
+    new = "Let me check the second file and then run the tests here"
+    ko, kn = (hashlib.sha1(t.encode()).hexdigest() for t in (old, new))
+    w._zh = {ko: "旧译文", kn: "新译文"}
+    assert w._zh_or_later(old) == "旧译文"           # 读取一次，旧条目变成最近使用
+    assert list(w._zh) == [kn, ko]

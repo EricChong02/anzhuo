@@ -211,10 +211,14 @@ def test_other_engines_keep_their_model(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
-def test_legacy_deepseek_session_uses_luna_and_preserves_directory_limits():
+def test_legacy_deepseek_session_uses_default_codex_and_preserves_directory_limits():
     from anzhuo.codex import CodexConn
     old = Session(num=1, name="原对话", cwd="/tmp", engine="deepseek", model="deepseek-v4-pro", claude_id="old")
-    assert (old.engine, old.model, old.claude_id) == ("codex", engines.LUNA.key, "old")
+    assert (old.engine, old.model, old.claude_id) == ("codex", engines.CODEX.DEFAULT_MODEL, "old")
+    for model in ("gpt-6-luna", "gpt-5.6-luna"):
+        previous = Session(num=2, name="旧对话", cwd="/tmp", engine="codex", model=model, codex_id="keep")
+        assert (previous.model, previous.codex_id) == (engines.CODEX.DEFAULT_MODEL, "keep")
+    assert old.luna_handoff_pending and not engines.LUNA.has_quota
     assert engines.engine_of("deepseek") == "codex" and not engines.LUNA.fenced_ok
     cfg = NS(deepseek_block=["私密"])
     assert engines.LUNA.refuses(cfg, ["/work/私密资料/附件"]) == "私密"
@@ -227,16 +231,16 @@ def test_legacy_deepseek_session_uses_luna_and_preserves_directory_limits():
 
 
 def test_said_engine_model(monkeypatch):
-    """话里点别家的型号：gpt luna → Codex 能用的最新 luna；deepseek pro → Luna。"""
+    """旧的 Luna 和 DeepSeek 选择使用远窗的 GPT 执行型号。"""
     from anzhuo import codex
     from anzhuo.intent import inline_overrides, said_engine_model
     monkeypatch.setattr(codex, "MODELS_SEEN", {"gpt-6.1-sol": "", "gpt-6-luna": "", "gpt-5.6-luna": ""})
-    assert said_engine_model("codex", "用 gpt luna 改个按钮") == "gpt-6-luna"
+    assert said_engine_model("codex", "用 gpt luna 改个按钮") is None
     assert said_engine_model("codex", "交给 codex 做") is None
-    assert said_engine_model("deepseek", "用 deepseek pro 查查") == engines.LUNA.key
-    assert said_engine_model("deepseek", "用 deepseek 查查") == engines.LUNA.key
+    assert said_engine_model("deepseek", "用 deepseek pro 查查") == engines.CODEX.DEFAULT_MODEL
+    assert said_engine_model("deepseek", "用 deepseek 查查") == engines.CODEX.DEFAULT_MODEL
     for phrase in ("用 deepseek 查个资料", "模型用 Luna", "用 gpt-6-luna", "用 GPT Luna"):
-        assert inline_overrides(phrase)[0] == engines.LUNA.key
+        assert inline_overrides(phrase)[0] == "gpt"
 
 
 def test_model_feedback_waits_and_does_not_merge(monkeypatch):

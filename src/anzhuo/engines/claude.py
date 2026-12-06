@@ -37,13 +37,14 @@ log = logging.getLogger(__name__)
 from ..collaboration import RULES as COLLABORATION_RULES
 
 RULES = COLLABORATION_RULES + """需要AI生图或改图时，调用 generate_images 工具委派 Codex，传清楚提示词、参考图绝对路径及输出目录；不要用占位图冒充生成图。工具成功会自动登记图片附件，不要重复调用 send_images；仍需检查画面是否符合要求；失败应如实说明，不声称已经发出。
-代码协作：只有可独立拆清、交接成本值得的成块后端、算法、数据处理或性能任务，才调用 delegate_code 委派 GPT；先定接口、允许改动的相对路径、测试和验收标准并说明委派理由。前端、视觉、文案、整体拆解与最终验收自己做；一两行修补、普通问答、强依赖当前上下文的小任务自己完成，不因 GPT 有额度就派活。工具会检查 GPT 最新额度，额度未知或不足就自己处理。子任务在隔离副本执行；等待期间不要修改同一范围。返回后必须读补丁和报告，审查后用 git apply --check 检查原项目冲突再整合，自己跑测试，不凭 GPT 自述当作验收。仅有明确问题才带 job_id 追加修正，最多追加一次，通过即停止。Claude 中途额度耗尽不得让 GPT 自动接管。
+代码协作：可独立拆清、交接成本值得的成块后端、算法、数据处理或性能任务，以及批量机械活（kind=batch：按清单审查多个文件并写报告、批量替换或改名、写测试或压测脚本、补文档），调用 delegate_code 委派 GPT，它用 ChatGPT 额度，不占 Claude 额度；机械活要跑几十步以上时优先委派，别在长上下文里自己做。成块后端活（接口、数据库、服务端逻辑及其测试）同样优先委派，交给 GPT Astra 中等思考；其余种类用 Sol 高思考，工具自动选型。先定接口、允许改动的相对路径、测试和验收标准并说明委派理由。前端、视觉、文案、整体拆解与最终验收自己做；一两行修补、普通问答、强依赖当前上下文的小任务自己完成，不因 GPT 有额度就派活。工具会检查 GPT 最新额度，额度未知或不足就自己处理。子任务在同一项目开启独立 GPT 对话并直接修改文件，等待期间不要修改同一范围。回报后必须检查原项目的实际改动，自己跑测试，不凭 GPT 自述当作验收。失败或停止也要先核对原项目已产生的改动。仅有明确问题才带 job_id 追加修正，最多追加一次，通过即停止。Claude 中途额度耗尽不得让 GPT 自动接管。
+子代理模型：只读查找、读文件、抓网页的子代理（Explore、web-fetch、只做调研的 general-purpose）调用 Agent 时传 model: "sonnet"；写代码、审查、验收的按其自身定义，不降级。
 做了截图、或有能说明结果的图片时，调用 send_images 工具把图片的绝对路径交出去（最多 6 张）。
 需要用户在几个方案里选一个时，先把各方案做成截图并用 send_images 交出，回复第一行写“要你定：”加一句问题，然后列出选项和你的推荐，停下等回复。
 选项每个单独一行，写成“A. 一句话说明”“B. …”（最多 4 个）；推荐单独一行，写成“推荐：A，理由”。
 用户要文件（PDF、文档、表格、原件等）时，用 send_files 把文件原样交给用户，不要只发截图；截图只用于看效果。
 动手做事、且要多次操作才能完成时（改几处文件、查资料再改、做完再验证等），第一个动作先调用 mcp__anzhuo__update_plan 列出步骤（3—8 步，每步一句 12 字以内的人话，第一步标 doing），之后每开始或做完一步就再调一次更新状态，最后全部标 done 再写回复。用户人在外面，只能靠这份清单知道你做到哪了。只聊天、一两条命令就能答完的不用列。
-耗时验收、上线和长命令调用 run_command 托管并等真实结果；工具执行期间用户能看见任务状态，日志、心跳和退出码独立保存。不要用 Bash 的 run_in_background、nohup 或 & 启动这些活再结束回复；启动不代表完成。run_command 返回后检查 exit_code 与日志，失败、中断、超时都不能算通过。用 command_status 可查当前对话先前的托管任务，不自动重复运行。长期预览服务与 Monitor 不作为验收结果。
+耗时验收、上线和长命令调用 run_command 托管并等真实结果；工具执行期间用户能看见任务状态，日志、心跳和退出码独立保存。不要用 Bash 的 run_in_background、nohup 或 & 启动这些活再结束回复；启动不代表完成。run_command 返回后检查 exit_code 与日志，失败、中断、超时都不能算通过。用 command_status 可查当前对话先前的托管任务，不自动重复运行。不要使用 Monitor 等待通知：远窗每轮结束即关闭 Claude 连接，通知无法送达。若已有外部进程在跑，用 run_command 等待该进程结束并读取本次结果文件，不要重复启动。
 """
 
 
@@ -161,6 +162,9 @@ class ClaudeEngine(Engine):
     def guard(runner: "Runner", s: "Session", turn: "Turn"):
         """Bash 跑之前：危险的交给 policy 问人；同意就明确放行，不同意就拒并告诉它别绕过去。"""
         async def hook(data, tool_use_id, context):
+            if data.get('tool_name') == 'Monitor':
+                return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                        'permissionDecisionReason': '远窗每轮结束即关闭连接，Monitor 通知无法送达。请调用 run_command 等待已有进程并读取真实结果，不要重复启动；受限账号使用前台 Bash。'}}
             if (data.get('tool_input') or {}).get('run_in_background'):
                 return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                         'permissionDecisionReason': '普通后台命令会在回复结束时被清理。长验收请调用 run_command 等结果；受限账号使用前台 Bash。'}}
@@ -332,9 +336,9 @@ class ClaudeEngine(Engine):
                     result = {"state": "failed", "images": [], "error": str(exc)[:500]}
             return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "isError": result["state"] != "completed"}
 
-        @tool("delegate_code", "将值得独立交接的成块后端、算法、数据或性能工作委派 GPT。必须明确理由、接口、范围、验收；小修补自己做。额度确认充足才派，返回隔离补丁供你审查测试，原项目不自动修改。job_id 仅用于同任务最多一次追加修正。",
+        @tool("delegate_code", "将值得独立交接的成块后端、算法、数据、性能工作或批量机械活（batch：多文件审查写报告、批量替换、写测试或压测脚本）委派 GPT。必须明确理由、接口、范围、验收；小修补自己做。额度确认充足后在同一项目新开 GPT 对话，等待其直接修改并交回报告。你必须核对原项目改动并测试。job_id 仅用于同一 GPT 对话最多一次追加修正。",
               {"type": "object", "properties": {
-                  "kind": {"type": "string", "enum": ["backend", "algorithm", "data", "performance"]},
+                  "kind": {"type": "string", "enum": ["backend", "algorithm", "data", "performance", "batch"]},
                   "task": {"type": "string"}, "why": {"type": "string"},
                   "paths": {"type": "array", "items": {"type": "string"}},
                   "acceptance": {"type": "string"}, "job_id": {"type": "string"}},
@@ -342,7 +346,7 @@ class ClaudeEngine(Engine):
         async def delegate_code(args):
             try:
                 result = await runner._delegate_code(session, turn, args) if session else {"state": "skipped", "error": "没有工作对话"}
-            except (ValueError, OSError) as exc:
+            except (ValueError, OSError, KeyError) as exc:
                 result = {"state": "failed", "error": str(exc)[:500]}
             return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "isError": result["state"] != "completed"}
 
@@ -443,7 +447,7 @@ class ClaudeEngine(Engine):
         if fenced:   # 受限账号：文件夹、引擎都固定，就算登记里被改过也按这里来
             s.cwd, s.add_dirs = str(Path(s.root).expanduser()), []
             Path(s.cwd).mkdir(parents=True, exist_ok=True)
-        hooks = [*self.extra_hooks(runner, s), HookMatcher(matcher="Bash", hooks=[self.guard(runner, s, turn)], timeout=CONFIRM_WAIT + 60)]
+        hooks = [*self.extra_hooks(runner, s), HookMatcher(matcher="Bash|Monitor", hooks=[self.guard(runner, s, turn)], timeout=CONFIRM_WAIT + 60)]
         rl = role(runner, s)
         recall = None if rl else memory_tool.recall_tool(runner, s, turn, job)
         if recall:
@@ -601,6 +605,7 @@ class ClaudeEngine(Engine):
                 if running_agents(turn) and not turn.interrupted and not msg.is_error:
                     # 主对话先说完了，但还有助手在后台跑：这一轮一结束它们就被关掉，所以接着等，助手做完它会接着汇总
                     after_result, wait_more = True, AGENT_WAIT
+                    turn.accepting = True   # 这一轮还没真正结束（Claude 进程还在、助手还在跑）：你这时说的话照常插进去，别排到助手做完之后才看到
                     continue
                 wait_more = 4
                 if msg.is_error and not turn.interrupted:

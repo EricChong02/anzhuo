@@ -3,8 +3,16 @@ const dur = sec => { sec = Math.max(0, Math.floor(sec)); return sec < 60 ? `${se
 setInterval(() => { document.querySelectorAll('.tick').forEach(t => { t.textContent = dur(Date.now() / 1000 - +t.dataset.t0); }); tickSilence(); }, 1000);
 // 你发的图：气泡里一排小图，点开看大图
 const youImgs = us => us.length ? `<div class="imgs yimgs">${us.map(u => `<a href="${esc(u)}"><img src="${esc(u)}"></a>`).join('')}</div>` : '';
-const progressMessages = updates => (updates || []).map(text =>
-  `<div class="cl progress-message"><div class="md">${md(text)}</div></div>`).join('');
+function segmentProcess(steps, key, tid) {
+  if (!steps?.length) return '';
+  const open = openProc.has(key), count = steps.filter(step => step.k === 'do').length;
+  const label = count ? `工作过程 · ${count} 步` : '工作过程';
+  return `<div class="process-summary"><button class="ptog ${open ? 'open' : ''}" data-p="${esc(key)}" aria-expanded="${open}">${ICON.chev}<span class="process-title">${label}</span></button></div>`
+    + (open ? procHTML(steps, key, tid) : '');
+}
+const progressMessages = (updates, key, tid, sections = []) => (updates || []).map((text, index) =>
+  segmentProcess(sections[index], `${key}:update:${index}`, tid)
+    + `<div class="cl progress-message"><div class="md">${md(text)}</div></div>`).join('');
 // 历史消息内容没变就留在原位，避免每次进度更新都让手机重新加载懒加载图片。
 const renderedRows = new WeakMap();
 function updateThreadRows(col, html) {
@@ -96,7 +104,8 @@ function renderThread(d) {
       return `<div class="yw"${row} data-y="${idx}" data-q="${isQ ? 1 : ''}"><div class="you ${it.pending ? 'pending' : ''}">${youImgs(it.local || (it.imgs || []).map(r => `/_x/api/uimg/${it.source_num || d.num}/${r}`))}${esc(it.text)}</div>
         <div class="ymeta"><span class="ibs">${btns}</span>${tag ? `<span class="ys">${tag}</span>` : ''}</div></div>`;
     }
-    if (it.who === 'progress') return `<div class="cl progress-message"${row}><div class="md">${md(it.text)}</div></div>`;
+    if (it.who === 'progress') return segmentProcess(it.before, `${key}:before`)
+      + `<div class="cl progress-message"${row}><div class="md">${it.wait ? '翻译中…' : md(it.text)}</div></div>`;
     if (it.who === 'note' && it.handoff !== undefined) return `<details class="note"${row}><summary>${esc(it.text)}</summary><div class="md">${md(it.handoff || '无交接说明')}</div></details>`;
     if (it.who === 'note' && it.relay) return `<div class="note rw"${row}>${esc(it.text)}<button class="relaygo" data-n="${it.relay}">过去</button></div>`;
     if (it.who === 'note') return it.rewind
@@ -114,7 +123,8 @@ function renderThread(d) {
     const facts = [it.model_label ? it.model_label.replace(/^Claude /, '') : '', it.nfiles ? `改 ${it.nfiles} 个文件` : '', (it.images || []).length ? `${it.images.length} 张图` : '',
       (it.files || []).length ? `${it.files.length} 个文件给你` : ''].filter(Boolean);
     const btns = `<span class="ibs">${ib('copy', '复制')}${it.historical ? ib('bring', '带给当前会话') : it.end ? ib('fork', '分叉') : ''}${it.tid || it.end ? ib('listen', '朗读') : ''}</span>`;
-    return progressMessages(it.updates) + `<div class="cl"${row} data-i="${idx}">${imgs}<div class="md">${md(it.text)}</div>${files}${proc}
+    return progressMessages(it.updates, key, it.tid, it.update_steps) + segmentProcess(it.before, `${key}:before`, it.tid)
+      + `<div class="cl"${row} data-i="${idx}">${imgs}<div class="md">${md(it.text)}</div>${files}${proc}
       <div class="acts">${btns}${facts.length ? `<span class="facts">${facts.join(' · ')}</span>` : ''}${acts}</div></div>`;
   }).join('');
   h += localShow.map(p => `<div class="you pending">${youImgs(p.imgs || [])}${esc(p.text === '[图片]' && (p.imgs || []).length ? '' : p.text)}</div>`
@@ -122,7 +132,7 @@ function renderThread(d) {
   if (!d.items.length && !d.live && !localShow.length) h = '<div class="note">这个对话还没有内容</div>';
   if (d.live) {
     const L = d.live;
-    h += progressMessages(L.updates);
+    h += progressMessages(L.updates, `${d.num}:live`);
     if (L.answer) h += `<div class="cl live-answer"><div class="md">${md(L.answer)}</div></div>`;
     if (L.compact) h += `<div class="live"><div class="lh"><i class="spin"></i><span>正在压缩上下文 · 大约一分钟</span></div></div>`;
     else {
@@ -251,7 +261,7 @@ function renderThread(d) {
   const hint = $('#hint'), fh = d.five_hour, risky = fh && fh.pct >= 90 && d.usage && (d.usage.mkey || 'opus') === 'opus' && !d.live && !d.limit;
   if (hint) { hint.hidden = !risky; hint.textContent = risky ? `5 小时额度已用 ${fh.pct}%${fh.reset ? ` · ${fh.reset} 重置` : ''}` : ''; }
   renderUsage(d.usage);
-  if (!mpOpen && d.usage) renderModel({model: d.usage.mkey || 'opus', label: d.usage.model === '默认模型' ? '' : d.usage.model, effort: d.usage.ekey || 'medium', engine_model: d.usage.emodel || ''}, st => api('settings/' + sel, st), false);
+  if (!mpOpen && d.usage) renderModel({model: d.usage.mkey || 'opus', label: d.usage.model === '默认模型' ? '' : d.usage.model, effort: d.usage.ekey || 'medium'}, st => api('settings/' + sel, st), false);
   $('#headActs').innerHTML = '';
   if (me.course_url) {
     const trial = new URL(me.course_url, location.origin), spot = d.ext?.course?.feedback;
@@ -266,8 +276,12 @@ function renderThread(d) {
     document.querySelectorAll('.opt').forEach(x => x.disabled = true);
     b.querySelector('.k').innerHTML = '<i class="spin"></i>';
     const text = `选 ${b.dataset.k}：${b.dataset.v}`;
-    (pending[d.num] ||= []).push({text, t: Date.now(), base: saidBase(d.num, text)});
-    await api('send', {num: d.num, text}); lastKey = ''; loadThread(); loadSessions();
+    const item = {text, t: Date.now(), base: saidBase(d.num, text)};
+    (pending[d.num] ||= []).push(item);
+    const r = await api('send', {num: d.num, text}).catch(() => null);
+    if (r?.ok) item.acked = true;
+    else { pending[d.num] = pending[d.num].filter(p => p !== item); toast('没发出去，再点一次'); }
+    lastKey = ''; loadThread(); loadSessions();
   });
   tickSilence();   // 先填好“没动静”那行，再定位置
   const cls = document.querySelectorAll('#col .cl'), lastCl = cls[cls.length - 1];

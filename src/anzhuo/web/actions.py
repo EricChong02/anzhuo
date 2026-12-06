@@ -10,7 +10,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import codex as codex_conn, engines
+from .. import engines
 from ..engines import EFFORTS, MODELS
 from ..commands import Cmd
 from ..dingtalk import Incoming
@@ -162,9 +162,7 @@ class ActionsMixin:
             folder = str(cands[0])
         model, effort = self._model_effort(data)
         before = b.registry.next_num
-        em = str(data.get("engine_model") or "")
-        extra = {"engine_model": em} if em in codex_conn.MODELS_SEEN and model == "gpt" else {}
-        await b.new_session([folder] if folder else [], text, inc, note="（网页里新开）", kind=kind, model=model, effort=effort, **extra)
+        await b.new_session([folder] if folder else [], text, inc, note="（网页里新开）", kind=kind, model=model, effort=effort)
         return web.json_response({"ok": True, "num": before if b.registry.get(before) else None})
 
     async def _ext_prepare(self, data: dict, text: str) -> dict | None:
@@ -176,8 +174,7 @@ class ActionsMixin:
                 log.exception("扩展 %s 新开前处理出错", e.name)
         return None
 
-    async def _send_fenced(self, request: web.Request, acct: str, data: dict, text: str, streamed: list[str],
-                           *, model_override: str = "") -> web.Response:
+    async def _send_fenced(self, request: web.Request, acct: str, data: dict, text: str, streamed: list[str]) -> web.Response:
         """受限账号说话：只能在自己的对话里接着说，或在自己的文件夹里新开；不分派、不排定时、不用 GPT。"""
         b = self.bridge
         self._check_account_model(acct, data)
@@ -193,7 +190,7 @@ class ActionsMixin:
                 raise web.HTTPNotFound()
             if account.get("course") and (
                     not session.root or Path(session.root).expanduser().resolve() != root.resolve()):
-                return web.json_response({"ok": False, "error": "课程目录已迁移，请从试课页重新提交反馈"}, status=409)
+                return web.json_response({"ok": False, "error": "课程目录已迁移，请返回试课后重新提交反馈"}, status=409)
         inbox = self._inbox(request)
         images = await self._save_images(data, inbox)
         uploaded = streamed + await self._save_files(data, inbox)
@@ -203,11 +200,12 @@ class ActionsMixin:
             return web.json_response({"ok": False, "error": "没写内容"}, status=400)
         inc = Incoming(sender_id=b.user_id, sender_nick="", conversation_type="1", kind="text", text=text,
                        local_images=images, via="web")
-        if model_override:
-            if model_override not in ("opus", "sonnet", "fable"):
+        if data.get("feedback_model"):
+            pick = str(data["feedback_model"])
+            if pick not in ("opus", "sonnet", "fable"):
                 raise web.HTTPBadRequest()
-            self._check_account_model(acct, {"model": model_override})
-            inc.model_override = MODELS[model_override]
+            self._check_account_model(acct, {"model": pick})
+            inc.model_override = MODELS[pick]
         if num:
             busy = int(num) in b.runner.turns
             await b.message(Cmd("message", num=int(num), text=text), inc, routed=True)
@@ -247,9 +245,6 @@ class ActionsMixin:
         if not engines.can_switch_model(s.engine, model):
             model = None   # 一个对话从头到尾用同一家：中途不在 Claude 和 GPT 之间换
         s.model = model or s.model
-        em = str(data.get("engine_model") or "")
-        if s.engine == engines.CODEX.name and em in codex_conn.MODELS_SEEN:
-            s.model = em   # GPT 对话在 Sol / Astra 之间换，下一轮起生效
         s.effort = effort or s.effort
         self.bridge.registry.save()
         self._threads.pop(s.num, None)
@@ -329,5 +324,7 @@ class ActionsMixin:
     async def _api_stop(self, request: web.Request) -> web.Response:
         if not self._same_origin(request):
             raise web.HTTPForbidden()
-        stopped = await self.bridge.runner.stop(int(request.match_info["num"]))
+        num = int(request.match_info["num"])
+        self.bridge.outgoing.pop(num, None)  # stop 同时撤掉这时已排队的消息。
+        stopped = await self.bridge.runner.stop(num)
         return web.json_response({"ok": True, "stopped": stopped})

@@ -58,12 +58,13 @@ EFFORT_CN = {"low": "低", "medium": "中", "high": "高", "xhigh": "很高", "m
 LIMIT_CN = {"five_hour": "5 小时", "seven_day": "本周", "seven_day_fable": "本周 Fable", "seven_day_opus": "本周 Opus", "seven_day_sonnet": "本周 Sonnet"}
 
 
-def split_updates(process: list[dict]) -> tuple[list[str], list[dict]]:
-    """主对话发给用户的正文留在聊天区，子代理回报、命令和思考仍放进过程。"""
+def split_updates(process: list[dict]) -> tuple[list[dict], list[dict]]:
+    """整理已归档的中途回复，并附上每条回复之前的工作过程。"""
     updates, steps = [], []
     for entry in process:
         if entry["k"] == "say" and not entry.get("sub"):
-            updates.append(entry["text"])
+            updates.append({"text": entry["text"], "before": steps[-80:]})
+            steps = []
         else:
             steps.append(entry)
     return updates, steps

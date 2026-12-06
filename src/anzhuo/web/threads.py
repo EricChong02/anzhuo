@@ -22,6 +22,9 @@ from ..report import EFFORT_CN, live_agents
 from ..relay import RELAY, display_items, relay_hint
 from .common import _said_has, display_model, model_options, work_progress
 
+ZH_CACHE_MAX = 10000   # 翻译缓存最多留多少条（约 6MB），淘汰最久没用到的
+ZH_SAVE_GAP = 10       # 翻译缓存落盘的最短间隔（秒）
+
 log = logging.getLogger(__name__)
 
 
@@ -29,12 +32,25 @@ def _main_reply(entry: dict) -> bool:
     return entry.get("kind") == "say" and not entry.get("sub")
 
 
-def _progress_item(entry: dict) -> dict:
-    return {"who": "progress", "text": entry["text"], "ts": entry.get("t") or 0}
+def _progress_item(entry: dict, before: list[dict]) -> dict:
+    return {"who": "progress", "text": entry["text"], "ts": entry.get("t") or 0, "before": before}
 
 
-def _insert_live_replies(items: list[dict], timeline: list[dict]) -> list[dict]:
-    replies = iter(_progress_item(e) for e in timeline if _main_reply(e))
+def _process_entry(entry: dict, limit: int | None = None) -> dict:
+    return {"k": entry["kind"], "text": str(entry.get("text", ""))[:limit],
+            **({"detail": entry["detail"]} if entry.get("detail") else {}),
+            **({"sub": entry["sub"]} if entry.get("sub") else {})}
+
+
+def _insert_live_replies(items: list[dict], timeline: list[dict]) -> tuple[list[dict], list[dict]]:
+    messages, process = [], []
+    for entry in timeline:
+        if _main_reply(entry):
+            messages.append(_progress_item(entry, process))
+            process = []
+        elif entry.get("kind") in ("think", "say", "do"):
+            process.append(_process_entry(entry))
+    replies = iter(messages)
     reply = next(replies, None)
     ordered = []
     for item in items:
@@ -46,7 +62,7 @@ def _insert_live_replies(items: list[dict], timeline: list[dict]) -> list[dict]:
     if reply:
         ordered.append(reply)
         ordered.extend(replies)
-    return ordered
+    return ordered, process
 
 
 class ThreadsMixin:
@@ -84,25 +100,28 @@ class ThreadsMixin:
             if (first_you and first_you.get("text", "").startswith("（这是接力的新对话")
                     and "用户这次说：\n\n" not in first_you["text"] and r.get("said")):
                 first_you["text"] = r["said"]
-            dialogue, proc = self._codex_dialogue(tl, r.get("original_text") or r.get("final_text") or "", p.stem)
+            dialogue, before, proc = self._codex_dialogue(tl, r.get("original_text") or r.get("final_text") or "", p.stem)
             if first_you is None and r.get("request"):
                 items.append({"who": "you", "text": r["request"]})
             items.extend(dialogue)
             items.append({"who": "claude", "end": r["id"], "ts": r.get("ended") or r.get("started"), "text": r.get("final_text") or r.get("error") or "（没有回复）",
-                          "steps": sum(1 for e in tl if e.get("kind") == "do"), "process": proc})
+                          "steps": sum(1 for e in proc if e["k"] == "do"), "process": proc,
+                          "before": before})
         lt = getattr(self.bridge.runner, "last", {}).get(num) if self.bridge else None
         session = self.bridge.registry.get(num) if self.bridge and hasattr(self.bridge, "registry") else None
         if lt and f"{num}-{int(lt.started)}" not in getattr(session, "codex_hidden", []) and not any(p.stem == f"{num}-{int(lt.started)}" for p in self.turns_dir.glob(f"{num}-*.json")):
             # 刚做完、记录还没写好时，先用这一轮显示回复和进度说明。
-            dialogue, proc = self._codex_dialogue(lt.timeline, lt.original_text or lt.final_text)
+            dialogue, before, proc = self._codex_dialogue(lt.timeline, lt.original_text or lt.final_text)
             items.extend(dialogue)
             items.append({"who": "claude", "text": lt.final_text or lt.error or "（没有回复）",
                           "ts": lt.ended, "elapsed": max(0, lt.ended - lt.started) if lt.ended >= lt.started else None,
-                          "steps": len(lt.steps), "process": proc})
+                          "steps": sum(1 for e in proc if e["k"] == "do"), "process": proc,
+                          "before": before})
         return items if full else items[-300:]
 
-    def _codex_dialogue(self, timeline: list[dict], final: str, record: str = "") -> tuple[list[dict], list[dict]]:
-        dialogue, process = [], []
+    def _codex_dialogue(self, timeline: list[dict], final: str, record: str = "") -> tuple[list[dict], list[dict], list[dict]]:
+        dialogue, before, process = [], [], []
+        final_seen = False
         image_index = 0
         for e in timeline:
             kind = e.get("kind")
@@ -118,14 +137,21 @@ class ThreadsMixin:
                 image_index += len(paths)
             elif _main_reply(e):
                 if e.get("phase") != "final_answer":
-                    dialogue.append(_progress_item(e))
+                    dialogue.append(_progress_item(e, process[-80:]))
+                    process = []
+                elif not final_seen:
+                    final_seen = True
+                    if any(item["who"] == "progress" for item in dialogue):
+                        before, process = process[-80:], []
             elif kind in ("think", "say", "do"):
-                process.append({"k": kind, "text": str(e.get("text", ""))[:1500],
-                                **({"detail": e["detail"]} if e.get("detail") else {}),
-                                **({"sub": e["sub"]} if e.get("sub") else {})})
+                process.append(_process_entry(e, 1500))
         if dialogue and dialogue[-1]["who"] == "progress" and dialogue[-1]["text"].strip() == final.strip():
-            dialogue.pop()
-        return dialogue, process[-80:]
+            last = dialogue.pop()
+            if any(item["who"] == "progress" for item in dialogue):
+                before = last["before"]
+            else:
+                process = last["before"] + process
+        return dialogue, before, process[-80:]
 
     def _search_key(self, s) -> str:
         """同时跟踪归档修改、分叉继承与回退隐藏。"""
@@ -316,6 +342,8 @@ class ThreadsMixin:
         # 排队的几条可能以空行合并；收到时间精确到毫秒，同一句重发时只认本次发出后的记录。
         said = [(re.sub(r"^\[(?:\d+ 张)?图片\]\s*", "", it["text"].strip()), it.get("ts") or 0.0) for it in items if it["who"] == "you"]
         out = b.outgoing.get(num, [])
+        if not b.runner.busy(num):
+            out.clear()  # 中断或撤回后，没有进历史的临时气泡也已结束。
         out[:] = [o for o in out if not any((not ts or ts >= int(o["t"] * 1000) / 1000) and _said_has(x, o["text"]) for x, ts in said)]
         if s.rewind_at:   # 点过“回到这里”：那条之后的先收起来，下一句从那里接着；还没说下一句前能撤销
             cut = next((i for i, it in enumerate(items) if it.get("end") == s.rewind_at), None)
@@ -329,13 +357,6 @@ class ThreadsMixin:
             following = chain[index + 1]
             history.append({"who": "note", "text": "已接力 · 查看交接摘要", "handoff": following.relay_note})
         items = history + items
-        for it in items:
-            if it["who"] == "claude" and not it.get("search_hit"):
-                it["text"] = self._zh_or_later(it["text"])
-        for it in [i for i in items if i["who"] == "claude"][-2:]:   # 最近两轮的工作过程也译（再早的不译，太费）
-            if it.get("process"):
-                it["process"] = [self._zh_proc(e) if e["k"] in ("think", "say") else e
-                                 for e in it["process"]]
         previous_turn = getattr(b.runner, "last", {}).get(num)
         if not turn and previous_turn and previous_turn.request == RELAY and (previous_turn.is_error or previous_turn.interrupted):
             items.append({"who": "note", "text": "接力未完成，仍在原对话，可重试。"})
@@ -346,12 +367,7 @@ class ThreadsMixin:
         if turn and turn.request != RELAY:
             from ..agent_models import refresh as refresh_agent_models
             await asyncio.to_thread(refresh_agent_models, s, turn)
-            items = _insert_live_replies(items, turn.timeline)
-            proc = [{"k": e["kind"], "text": str(e.get("text", "")), "detail": str(e.get("detail") or ""), "sub": e.get("sub", "")}
-                    for e in turn.timeline if e["kind"] in ("think", "say", "do") and not _main_reply(e)]
-            for e in proc:
-                if e["k"] in ("think", "say"):
-                    e.update(self._zh_proc(e))
+            items, proc = _insert_live_replies(items, turn.timeline)
             live = {"request": turn.request, "minutes": int((time.time() - turn.started) // 60),
                     "elapsed": int(time.time() - turn.started), "idle": int(time.time() - (turn.last_at or turn.started)),
                     "total": len(turn.steps), "steps": turn.steps[-8:], "injected": turn.injected, "process": proc,
@@ -359,6 +375,28 @@ class ThreadsMixin:
                     "compact": b.runner.compacting(num) == "running",
                     "plan": turn.plan, "progress": work_progress(turn.plan, len(turn.steps)),
                     "agents": live_agents(turn)}
+        # 最新的可见回复先占用翻译名额，翻译只作用于返回给网页的副本。
+        for it in reversed(items):
+            if it.get("search_hit"):
+                continue
+            if it["who"] == "progress":
+                it.update(self._zh_proc(it))
+            elif it["who"] == "claude":
+                it["text"] = self._zh_or_later(it["text"])
+                if it.get("updates"):
+                    it["updates"] = [self._zh_proc(update) for update in it["updates"]]
+        for it in reversed(items):
+            if it.get("before"):
+                it["before"] = self._zh_steps(it["before"])
+            updates = it.get("updates") or []
+            if updates:
+                it["update_steps"] = [self._zh_steps(update["before"]) for update in updates]
+                it["updates"] = ["翻译中…" if update.get("wait") else update["text"] for update in updates]
+        for it in [i for i in items if i["who"] == "claude"][-2:]:
+            if it.get("process"):
+                it["process"] = self._zh_steps(it["process"])
+        if live:
+            live["process"] = self._zh_steps(live["process"])
         # 后台助手做完时它会再答一句空话（No response requested.），那句不算；跳过它找真正问你的那条
         last = next((it["text"] for it in reversed(items) if it["who"] == "claude" and not it.get("historical") and not NOISE.match(it["text"] or "")), "")
         if not last and not any(it["who"] == "you" and not it.get("historical") for it in items):
@@ -367,11 +405,13 @@ class ThreadsMixin:
         decision = {"question": d.question, "options": d.options, "recommend": d.recommend, "reason": d.reason} if d else None
         recs = self._records(num)
         mid = (turn.model if turn and turn.model else "") or (recs[-1].get("model") if recs else "") or s.model or ""
-        eff = s.effort or b.runner.default_effort
         pick = s.model or mid
         # 选择器展示接下来要用的型号；历史轮次仍保留那轮的实际型号。
         eng = engines.get(s.engine)
+        eff = s.effort or eng.default_effort or b.runner.default_effort
         selected = (s.model or mid) if eng.pick_model else mid   # 不选型号的（GPT）显示实际用的那个
+        if eng.key == "gemini":
+            selected = s.model or eng.models()[1]
         if not eng.pick_model and display_model(selected) in ("", "GPT"):
             selected = dict(model_options())[eng.key]
         for item in items:
@@ -384,7 +424,6 @@ class ThreadsMixin:
         usage = {"model": display_model(selected) if selected else "默认模型", "effort": EFFORT_CN.get(eff, eff or "默认"),
                  "mkey": eng.key if eng.pick_model != "menu" else next((k for k in ("opus", "sonnet", "haiku", "fable") if k in pick.lower()), ""),
                  "ekey": eff or "", "has_quota": eng.has_quota,
-                 "emodel": s.model if eng.name == engines.CODEX.name else "",
                  "context": round(s.context_pct) if s.context_pct is not None else None,
                  "tokens": s.context_tokens, "relay": recommendation,
                  "compacting": b.runner.compacting(num), "busy": b.runner.busy(num)}
@@ -410,12 +449,16 @@ class ThreadsMixin:
         key = hashlib.sha1(text.encode()).hexdigest()
         if key in self._zh:
             if not translate.is_service_error(self._zh[key]):
+                self._zh[key] = self._zh.pop(key)   # 用到就挪到最新，淘汰的是最久没用的
                 return self._zh[key]
             self._zh.pop(key, None)
         if key not in self._zh_busy and key not in self._zh_failed and len(self._zh_busy) < 6:
             self._zh_busy.add(key)
             asyncio.create_task(self._translate(key, text))
         return text
+
+    def _zh_steps(self, entries: list[dict]) -> list[dict]:
+        return [self._zh_proc(e) if e["k"] in ("think", "say") else e for e in entries]
 
     def _zh_proc(self, e: dict) -> dict:
         """工作过程里的一条思考 / 说明：正在译的先不给英文（网页显示“翻译中…”），译好一次出中文，读着不会突然换字。"""
@@ -424,20 +467,36 @@ class ThreadsMixin:
             return dict(e, text="", wait=True)
         return dict(e, text=text)
 
+    def _zh_save_later(self) -> None:
+        """缓存文件较大，不每译一条就整份重写：最多每 ZH_SAVE_GAP 秒落盘一次。"""
+        if self._zh_save_pending:
+            return
+        self._zh_save_pending = True
+
+        def save() -> None:
+            self._zh_save_pending = False
+            try:
+                self._zh_path.write_text(json.dumps(self._zh, ensure_ascii=False))
+            except OSError:
+                log.warning('翻译缓存写入失败')
+        asyncio.get_running_loop().call_later(ZH_SAVE_GAP, save)
+
     async def _translate(self, key: str, text: str) -> None:
         """后台翻译使用 GPT Luna；失败照常显示原文，不影响正文。"""
         try:
-            if done := await translate.to_chinese(text):
+            if done := await translate.to_chinese(text, purpose='translate_web'):
                 self._zh[key] = done[0]
             else:
                 self._zh_failed.add(key)
-            self._zh = dict(list(self._zh.items())[-2000:])
-            self._zh_path.write_text(json.dumps(self._zh, ensure_ascii=False))
+            while len(self._zh) > ZH_CACHE_MAX:
+                self._zh.pop(next(iter(self._zh)))
+            self._zh_save_later()
         except Exception as exc:
             self._zh_failed.add(key)
             log.warning('网页翻译失败，保留原文：%s', type(exc).__name__)
         finally:
             self._zh_busy.discard(key)
+            self._zh_revision += 1
 
     def _inbox_expired(self, path: Path) -> bool:
         inbox = self.turns_dir.parent / "inbox"

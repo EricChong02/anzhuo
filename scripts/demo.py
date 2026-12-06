@@ -117,7 +117,7 @@ def build() -> Bridge:
             (4, "整理发票报销", "demo-4", str(TMP / "notes"), NOW - 90000, NOW - 80000)]
     for n, name, cid, cwd, upd, seen in rows:
         reg.add(Session(num=n, name=name, cwd=cwd, claude_id=cid, model="claude-opus-5-5", updated=upd, seen=seen, worked=True,
-                        context_pct=[34, 51, 18, 12][n - 1]))
+                        context_pct=[34, 51, 18, 12][n - 1], context_tokens=[262000, 98000, 36000, 24000][n - 1]))
     reg.get(2).awaiting, reg.get(2).awaiting_kind = "周报用哪种格式统一？", "decide"
     reg.current = 1
     for n, cid, req, final, files, cmds in [

@@ -126,6 +126,14 @@ def test_background_bash_blocked_before_execution(tmp_path, monkeypatch):
     assert result['hookSpecificOutput']['permissionDecision'] == 'deny'
 
 
+def test_monitor_blocked_before_execution(tmp_path, monkeypatch):
+    r, s, t, _ = tools(tmp_path, monkeypatch)
+    hook = claude.ClaudeEngine.guard(r, s, t)
+    result = asyncio.run(hook(dict(tool_name='Monitor', tool_input=dict(command='sleep 60')), '', None))
+    assert result['hookSpecificOutput']['permissionDecision'] == 'deny'
+    assert 'run_command' in result['hookSpecificOutput']['permissionDecisionReason']
+
+
 def test_phone_stop_cancels_managed_command(tmp_path, monkeypatch):
     r, s, t, ts = tools(tmp_path, monkeypatch)
     async def go():

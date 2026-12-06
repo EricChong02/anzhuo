@@ -127,11 +127,16 @@ def history(messages, limit: int | None = 300, times: dict | None = None) -> lis
     def flush():
         nonlocal reply, steps, process, reply_entries, continuing
         if reply and reply.strip() not in _SKIP_REPLY:
-            # 最后那段话是回复本身，不算进过程
-            process = [e for e in process if not any(e is part for part in reply_entries)]
-            updates, process = split_updates(process)
-            items.append({"who": "claude", "text": reply, "steps": steps, "updates": updates,
-                          "process": process[-80:], **({"end": end} if end else {})})
+            # 最后一段正文之前的步骤只在有中途回复时放到正文前。
+            first = next((i for i, e in enumerate(process) if reply_entries and e is reply_entries[0]), len(process))
+            updates, preceding = split_updates(process[:first])
+            remaining = [e for e in process[first:] if not any(e is part for part in reply_entries)]
+            if not updates:
+                remaining = preceding + remaining
+            items.append({"who": "claude", "text": reply,
+                          "steps": sum(e["k"] == "do" for e in remaining) if updates else steps,
+                          "updates": updates, **({"before": preceding[-80:]} if updates and preceding else {}),
+                          "process": remaining[-80:], **({"end": end} if end else {})})
             if times is not None:
                 items[-1]["ts"] = ts
         reply, steps, process = "", 0, []

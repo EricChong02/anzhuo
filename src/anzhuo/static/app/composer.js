@@ -75,19 +75,12 @@ function wireComposer(sendFn, onSent, onOpening) {
   document.ondragleave = e => { if (hasFiles(e) && --depth <= 0) { depth = 0; box.classList.remove('drop'); } };
   document.ondrop = e => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; box.classList.remove('drop'); if (e.dataTransfer.files.length) add([...e.dataTransfer.files]); };
   const phone = coarsePhone();
-  ta.setAttribute('enterkeyhint', phone || document.documentElement.classList.contains('command-send') ? 'enter' : 'send');
+  ta.setAttribute('enterkeyhint', phone || document.documentElement.classList.contains('ipad') ? 'enter' : 'send');
   ta.onkeydown = e => {
     if (e.key === 'ArrowUp' && !ta.value && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && lastYou[num0]) {   // 输入框空着按 ↑：调出上一句，改一下重发
       e.preventDefault(); ta.value = lastYou[num0]; sync(); ta.setSelectionRange(ta.value.length, ta.value.length); return;
     }
-    if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing || e.keyCode === 229) return;
-    const mod = e.metaKey || e.ctrlKey;
-    if (phone || document.documentElement.classList.contains('command-send')) { if (mod) { e.preventDefault(); go(); } return; }   // 手机、或选了“⌘Enter 发送”：Enter 换行
-    e.preventDefault();
-    if (!mod) { go(); return; }
-    // 默认：Enter 发送，⌘Enter 换行（浏览器不会自己插换行，手动插；execCommand 保留撤销记录）
-    if (!document.execCommand('insertText', false, '\n')) ta.setRangeText('\n', ta.selectionStart, ta.selectionEnd, 'end');
-    ta.dispatchEvent(new Event('input', {bubbles: true}));
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229 && (!phone || e.metaKey || e.ctrlKey) && (!document.documentElement.classList.contains('command-send') || e.metaKey || e.ctrlKey)) { e.preventDefault(); go(); }
   };
   async function go() {
     const originalText = state.text, text = originalText.trim();

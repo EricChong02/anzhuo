@@ -5,184 +5,210 @@ from types import SimpleNamespace as NS
 
 import pytest
 from anzhuo import code_delegate as d
+from anzhuo.codex import CodexConn
 from anzhuo.report import Turn
-from anzhuo.sessions import Runner, Session
+from anzhuo.sessions import Job, Registry, Runner, Session
 
 
 def args(**kw):
-    return dict(kind='backend', task='实现批量统计函数并保留输入校验', why='有清楚接口和独立测试，可与前端分开实现', paths=['stats.py', 'test_stats.py'], acceptance='支持空输入、负数和浮点，给出单元测试', **kw)
-
-
-class Conn:
-    mode = 'ok'
-    usage_total = 0
-    instances = []
-    def __init__(self, cwd, event, approve):
-        self.cwd, self.event = Path(cwd), event
-        self.done = asyncio.Event()
-        self.turn_status, self.turn_error = '', ''
-        self.closed = self.interrupted = False
-        self.instances.append(self)
-    async def start(self): pass
-    async def open_thread(self, tid, instructions): return tid or 'worker-thread'
-    async def start_turn(self, text, images, effort):
-        if self.mode == 'wait': return
-        (self.cwd / ('outside.py' if self.mode == 'outside' else 'stats.py')).write_text('def total(xs): return sum(xs)\n')
-        (self.cwd / 'test_stats.py').write_text('from stats import total\ndef test_total(): assert total([1, 2]) == 3\n')
-        self.event('item/completed', {'item': {'type': 'agentMessage', 'text': '已实现；需要父任务核验'}})
-        type(self).usage_total += 100
-        self.event('thread/tokenUsage/updated', {'tokenUsage':{'total':{'totalTokens':self.usage_total}}})
-        self.turn_status = 'completed'
-        self.done.set()
-    async def close(self): self.closed = True
-    async def interrupt(self): self.interrupted = True
+    values = dict(kind='backend', task='实现批量统计', why='有清楚接口和独立测试',
+                  paths=['stats.py', 'test_stats.py'], acceptance='支持空输入和负数')
+    return {**values, **kw}
 
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    source = tmp_path / 'src'
+    source = tmp_path / 'project'
     source.mkdir()
-    (source / 'stats.py').write_text('# 尚未实现\n')
-    (source / '.gitignore').write_text('secret.txt\n')
-    (source / 'secret.txt').write_text('不应复制')
-    async def init():
-        await d.git(source, 'init', '-q')
-        await d.git(source, 'add', '--all')
-    asyncio.run(init())
-    async def limits(): return {'five_hour': (.2, None), 'seven_day': (.3, None)}
+    (source / 'stats.py').write_text('# 当前工作树的内容\n')
+    with (source / 'unrelated.bin').open('wb') as blob:
+        blob.truncate(52 * 1024 * 1024)
+    registry = Registry(tmp_path / 'data' / 'sessions.json')
+    parent = registry.add(Session(registry.reserve_num(), '主任务', str(source)))
+
+    async def done(session, turn):
+        pass
+
+    async def limits():
+        return {'five_hour': (.2, None), 'seven_day': (.3, None)}
+
     monkeypatch.setattr(d, 'rate_limits', limits)
-    monkeypatch.setattr(d, 'WorkerConn', Conn)
-    monkeypatch.setattr(Conn, 'mode', 'ok')
-    monkeypatch.setattr(Conn, 'usage_total', 0)
-    return source, d.CodeDelegator(tmp_path / 'jobs')
+    runner = Runner(registry, done, max_parallel=1)
+
+    async def refresh(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(runner, 'refresh_usage', refresh)
+    monkeypatch.setattr(runner, 'refresh_gpt_usage', refresh)
+    return source, runner, parent
 
 
-def test_patch_isolated_and_bounded_review(setup):
-    source, delegator = setup
+def test_handoff_runs_a_visible_codex_conversation_in_same_project(setup, monkeypatch):
+    source, runner, parent = setup
+    calls, results = [], []
+
+    async def run(session, job, turn):
+        if session.num == parent.num:
+            results.append(await runner._delegate_code(session, turn, args()))
+            turn.final_text = '已核验'
+            return
+        calls.append((session, job))
+        assert Path(session.cwd) == source.resolve()
+        assert (Path(session.cwd) / 'stats.py').read_text() == '# 当前工作树的内容\n'
+        (source / 'stats.py').write_text('def total(xs): return sum(xs)\n')
+        turn.changed_files.append('stats.py')
+        turn.final_text = '已修改统计函数，并验证了空输入'
+        turn.usage = {'codex': {'total': 100}}
+
+    monkeypatch.setattr(runner, '_run', run)
     async def go():
-        row = await delegator.run(cwd=str(source), parent_num=1, args=args(), progress=lambda *a: None)
-        assert row['state'] == 'completed'
-        assert (source / 'stats.py').read_text() == '# 尚未实现\n'
-        assert not (Path(row['work']) / 'secret.txt').exists()
-        assert 'def total' in Path(row['patch']).read_text()
-        assert set(row['files']) == {'stats.py', 'test_stats.py'}
-        await d.git(source, 'apply', '--check', row['patch'])
-        for i in range(1):
-            row = await delegator.run(cwd=str(source), parent_num=1, args=args(job_id=row['job_id']), progress=lambda *a: None)
-            assert row['state'] == 'completed' and row['rounds'] == i + 2
-        assert [a['tokens']['totalTokens'] for a in row['attempts']] == [100, 100]
-        with pytest.raises(ValueError, match='一次'):
-            await delegator.run(cwd=str(source), parent_num=1, args=args(job_id=row['job_id']), progress=lambda *a: None)
-        with pytest.raises(ValueError, match='其他对话'):
-            await delegator.run(cwd=str(source), parent_num=2, args=args(job_id=row['job_id']), progress=lambda *a: None)
+        runner.submit(parent, Job(text='主会话任务'))
+        await asyncio.wait_for(runner.workers[parent.num], 3)
+        row, = results
+        child, job = calls[0]
+        assert row['state'] == 'completed' and row['child_num'] == child.num
+        assert child.engine == 'codex' and child.owner == parent.owner
+        assert child.model == 'gpt-6.2-astra' and child.effort == 'medium'   # 后端：Astra、中等思考；其余 Sol、高思考
+        assert d.PICK['*'] == {'model': 'gpt-6.2-sol', 'effort': 'high'}
+        assert runner.registry.current == parent.num
+        assert child in runner.registry.visible(parent.owner)
+        assert job.delegation_result is not None and 'test_stats.py' in job.text
+        assert 'def total' in (source / 'stats.py').read_text()
+        assert Path(row['report']).read_text() == '已修改统计函数，并验证了空输入'
+        assert 'patch' not in row and not Path(row['report']).with_name('work').exists()
+        assert row['attempts'][0]['tokens'] == {'total': 100}
+        assert any(f'#{child.num}' in e['text'] for e in runner.last[parent.num].timeline)
+
+    asyncio.run(go())
+
+
+def test_one_revision_resumes_same_conversation_with_same_scope(setup, monkeypatch):
+    _, runner, parent = setup
+    turn = Turn(started=1)
+    calls = []
+
+    async def run(session, job, child_turn):
+        calls.append(session.num)
+        child_turn.final_text = '已处理'
+        child_turn.usage = {'codex': {'total': len(calls) * 100}}
+
+    monkeypatch.setattr(runner, '_run', run)
+    async def go():
+        first = await runner._delegate_code(parent, turn, args())
+        second = await runner._delegate_code(parent, turn, args(job_id=first['job_id'], task='补负数测试'))
+        assert second['rounds'] == 2
+        assert calls == [first['child_num']] * 2
+        assert [a['tokens']['total'] for a in second['attempts']] == [100, 100]
+        with pytest.raises(ValueError, match='最多追加一次'):
+            await runner._delegate_code(parent, turn, args(job_id=first['job_id']))
+        with pytest.raises(ValueError, match='其他任务'):
+            await runner._delegate_code(parent, Turn(started=2), args(job_id=first['job_id']))
+
     asyncio.run(go())
 
 
 @pytest.mark.parametrize('limits', [{}, {'five_hour': (.9, None)}, {'seven_day': (1, None)}])
-def test_quota_unknown_or_tight_skips(setup, monkeypatch, limits):
-    source, delegator = setup
-    async def read(): return limits
+def test_quota_unknown_or_tight_skips_before_opening_dialogue(setup, monkeypatch, limits):
+    _, runner, parent = setup
+    async def read():
+        return limits
+
     monkeypatch.setattr(d, 'rate_limits', read)
-    async def go():
-        row = await delegator.run(cwd=str(source), parent_num=1, args=args(), progress=lambda *a: None)
-        assert row['state'] == 'skipped' and not (delegator.records / row['job_id'] / 'work').exists()
-    asyncio.run(go())
+    row = asyncio.run(runner._delegate_code(parent, Turn(started=1), args()))
+    assert row['state'] == 'skipped' and 'child_num' not in row
+    assert list(runner.registry.sessions) == [parent.num]
 
 
-def test_outside_scope_and_timeout(setup, monkeypatch):
-    source, delegator = setup
+def test_parent_stop_also_stops_child_dialogue(setup, monkeypatch):
+    source, runner, parent = setup
+    entered, stopped = asyncio.Event(), asyncio.Event()
+
+    async def run(session, job, turn):
+        runner.live[session.num] = NS(interrupt=interrupt)
+        (source / 'stats.py').write_text('# 子任务已经改了一部分\n')
+        entered.set()
+        try:
+            await stopped.wait()
+        finally:
+            runner.live.pop(session.num, None)
+
+    async def interrupt():
+        stopped.set()
+
+    monkeypatch.setattr(runner, '_run', run)
     async def go():
-        monkeypatch.setattr(Conn, 'mode', 'outside')
-        row = await delegator.run(cwd=str(source), parent_num=1, args=args(), progress=lambda *a: None)
-        assert row['state'] == 'failed' and '范围' in row['error'] and 'patch' not in row
-        monkeypatch.setattr(Conn, 'mode', 'wait')
-        row = await delegator.run(cwd=str(source), parent_num=1, args=args(), progress=lambda *a: None, timeout=.2)
-        assert row['state'] == 'timeout' and Conn.instances[-1].closed
-        task = asyncio.create_task(delegator.run(cwd=str(source), parent_num=1, args=args(), progress=lambda *a: None))
-        await asyncio.sleep(.15)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError): await task
-        assert not delegator.sem.locked()
+        turn = Turn(started=1)
+        runner.turns[parent.num] = turn
+        task = asyncio.create_task(runner._delegate_code(parent, turn, args()))
+        await entered.wait()
+        assert await runner.stop(parent.num)
+        result = await task
+        assert result['state'] == 'cancelled'
+        assert '核对项目' in result['error']
+        assert stopped.is_set() and not runner.image_tasks
+        assert (source / 'stats.py').read_text() == '# 子任务已经改了一部分\n'
+        child = next(s for s in runner.registry.sessions.values() if s.num != parent.num)
+        assert runner.last[child.num].interrupted
+        row = json.loads(next((runner.registry.path.parent / 'code_jobs').glob('*/job.json')).read_text())
+        assert row['state'] == 'cancelled'
+
     asyncio.run(go())
 
 
 def test_runner_blocks_fenced_and_stopped(tmp_path):
     async def go():
-        r = Runner(NS(path=tmp_path / 'sessions.json'), None)
+        runner = Runner(Registry(tmp_path / 'sessions.json'), None)
         for session, turn in [(Session(1, '受限', str(tmp_path), root=str(tmp_path)), Turn(started=0)),
                               (Session(2, '停止', str(tmp_path)), Turn(started=0, interrupted=True))]:
-            result = await r._delegate_code(session, turn, args())
-            assert result['state'] == 'skipped' and not hasattr(r, 'code_delegate')
+            result = await runner._delegate_code(session, turn, args())
+            assert result['state'] == 'skipped' and not hasattr(runner, 'code_delegate')
+
     asyncio.run(go())
 
 
-def test_worker_sandbox_settings():
+def test_delegated_codex_uses_restricted_connection_settings():
     async def go():
-        c = d.WorkerConn('/tmp/isolated', lambda *a: None)
+        c = CodexConn('/tmp/original-project', lambda *a: None, delegated=True)
         seen = []
+
         async def request(method, params):
             seen.append(params)
+            if method == 'thread/fork':
+                assert params['attachToSource'] and params['threadId'] == 'dedicated'
+                return {'thread': {'id': 'hidden', 'attachedToThreadId': 'dedicated'}}
             return {'thread': {'id': 'dedicated'}}
+
         c.request = request
-        await c.open_thread(None, '规则')
+        assert await c.open_thread(None, '规则') == 'hidden'
+        assert seen[-1]['config'] == seen[0]['config']
+        assert seen[0]['cwd'] == '/tmp/original-project'
         assert seen[0]['sandbox'] == 'workspace-write'
-        assert not seen[0]['config']['sandbox_workspace_write']['network_access']
-        assert seen[0]['model'] == 'gpt-6.1-sol'
-    asyncio.run(go())
+        sandbox = seen[0]['config']['sandbox_workspace_write']
+        assert not sandbox['network_access'] and not sandbox['writable_roots']
+        assert sandbox['exclude_slash_tmp'] and sandbox['exclude_tmpdir_env_var']
+        assert not seen[0]['config']['features']['multi_agent']
 
-
-def test_parent_stop_cancels_worker(tmp_path):
-    async def go():
-        from anzhuo.sessions import Registry
-        registry = Registry(tmp_path / 'sessions.json')
-        s = registry.add(Session(1, '代码', str(tmp_path)))
-        r = Runner(registry, None)
-        entered, stopped = asyncio.Event(), asyncio.Event()
-        async def run(**kw):
-            entered.set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                stopped.set()
-        r.code_delegate = NS(run=run)
-        turn = Turn(started=0)
-        r.turns[s.num] = turn
-        task = asyncio.create_task(r._delegate_code(s, turn, args()))
-        await entered.wait()
-        await r.stop(s.num)
-        assert (await task)['state'] == 'cancelled'
-        assert stopped.is_set() and not r.image_tasks
     asyncio.run(go())
 
 
 def test_sdk_exposes_only_unfenced_tool(tmp_path, monkeypatch):
     from anzhuo.engines import claude
     monkeypatch.setattr(claude, 'create_sdk_mcp_server', lambda name, tools: tools)
-    r = Runner(NS(path=tmp_path / 'sessions.json'), None)
-    normal = claude.ClaudeEngine.tools(r, Turn(started=0), Session(1, '普通', str(tmp_path)))
-    restricted = claude.ClaudeEngine.tools(r, Turn(started=0), Session(2, '受限', str(tmp_path), root=str(tmp_path)))
+    runner = Runner(Registry(tmp_path / 'sessions.json'), None)
+    normal = claude.ClaudeEngine.tools(runner, Turn(started=0), Session(1, '普通', str(tmp_path)))
+    restricted = claude.ClaudeEngine.tools(runner, Turn(started=0), Session(2, '受限', str(tmp_path), root=str(tmp_path)))
     assert 'delegate_code' in {t.name for t in normal}
     assert 'delegate_code' not in {t.name for t in restricted}
-    assert 'delegate_code' not in claude.build_user_instructions(str(tmp_path))
 
 
-def test_snapshot_keeps_tracked_ignored_file(setup):
-    source, delegator = setup
-    async def go():
-        await d.git(source, 'add', '--force', 'secret.txt')
-        target = source.parent / 'copy'
-        await delegator.snapshot(source, target)
-        tracked = (await d.git(target, 'ls-files')).decode()
-        assert 'secret.txt' in tracked
-    asyncio.run(go())
+def test_reported_out_of_scope_edit_requires_parent_attention(setup, monkeypatch):
+    _, runner, parent = setup
 
+    async def run(session, job, turn):
+        turn.final_text = '写完了'
+        turn.changed_files.append('unrelated.bin')
 
-def test_accepted_code_task_cannot_be_reworked(setup):
-    source, delegator = setup
-    async def go():
-        row = await delegator.run(cwd=str(source), parent_num=1, args=args(), progress=lambda *a: None)
-        row['accepted'] = True
-        delegator.save(row)
-        with pytest.raises(ValueError):
-            await delegator.run(cwd=str(source), parent_num=1, args=args(job_id=row['job_id']), progress=lambda *a: None)
-    asyncio.run(go())
+    monkeypatch.setattr(runner, '_run', run)
+    row = asyncio.run(runner._delegate_code(parent, Turn(started=1), args()))
+    assert row['state'] == 'failed' and '范围外的改动' in row['error']
+    assert row['child_num'] != parent.num

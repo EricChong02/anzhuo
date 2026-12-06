@@ -74,3 +74,31 @@ def test_actual_stream_keeps_parent_model_and_observes_child_model():
     assert turn.model == "claude-sonnet-5-5"
     row = live_agents(turn)[0]
     assert row["name"] == "排版助手" and row["model"] == "Opus 5.5" and row["model_source"] == "observed"
+
+
+def test_user_can_still_interject_while_waiting_for_background_agents():
+    """主对话先说完、助手还在后台跑时，这一轮没结束：你说的话要能插进去，不能排到助手做完之后。"""
+    import asyncio
+    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+    from anzhuo.engines import CLAUDE
+    from anzhuo.sessions import Session, Job
+
+    def result(text):
+        return ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                             session_id="s", result=text)
+    turn = Turn(started=1)
+    seen = []
+    class Client:
+        async def query(self, prompt):
+            pass
+        async def receive_messages(self):
+            yield AssistantMessage(content=[ToolUseBlock(id="tu", name="Agent", input={"name": "清扫助手"})], model="claude-sonnet-5-5")
+            yield started("child", "tu", "清扫")
+            yield AssistantMessage(content=[TextBlock(text="先说完")], model="claude-sonnet-5-5")
+            yield result("先说完")
+            seen.append(turn.accepting)   # 助手还在跑：仍可插话
+            track_agent(turn, TaskNotificationMessage(subtype="task_notification", data={}, task_id="child", status="completed", output_file="", summary="", uuid="u", session_id="s"))
+            yield result("汇总完")
+    asyncio.run(CLAUDE._read(Client(), Session(num=1, name="测试", cwd="/tmp"), Job(text="做"), turn))
+    assert seen == [True]
+    assert turn.accepting is False   # 助手做完、真正结束后才不再插话

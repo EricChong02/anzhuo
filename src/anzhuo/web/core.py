@@ -86,7 +86,9 @@ class Web(AuthMixin, AudioMixin, TurnsMixin, ThreadsMixin, ListingMixin, Actions
             self._zh: dict[str, str] = json.loads(self._zh_path.read_text())
         except (OSError, json.JSONDecodeError):
             self._zh = {}
+        self._zh_revision = 0
         self._zh_busy: set[str] = set()
+        self._zh_save_pending = False
         self._zh_failed: set[str] = set()  # 译不出来的不再反复试（免得英文、“翻译中”来回闪）
         self.search_index = SearchIndex(data_dir / "search.db")   # 搜索用：各对话里说过的话
         self.watch: dict[int, float] = {}  # 你正开着看的对话 → 网页最近一次报“我在看”的时间
@@ -299,7 +301,7 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
         s, t = b.registry.get(num), b.runner.turns.get(num)
         recs = len(list(self.turns_dir.glob(f"{num}-*.json"))) if s else 0
         cc_mtime = self._cc_mtime(s)
-        return json.dumps([s.updated if s else 0, s.relay_to if s else 0, len(t.timeline) if t else -1, bool(t and t.confirm),
+        return json.dumps([self._zh_revision, s.updated if s else 0, s.relay_to if s else 0, len(t.timeline) if t else -1, bool(t and t.confirm),
                            (len(t.steps), t.steps[-1:], t.plan) if t else None,
                            len(b.outgoing.get(num, [])), recs, s.rewind_at if s else "", len(b.runner.queued(num)),
                            s.limit_until if s else 0, s.auto_resume if s else True, cc_mtime, int(time.time() // 3600),

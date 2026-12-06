@@ -56,6 +56,7 @@ class Session:
     codex_hidden: list[str] = field(default_factory=list)  # 回退后收起的原分支轮次
     codex_cut_turn: str = ""  # 已核验的原生轮次编号
     codex_id: str | None = None  # Codex 那边的会话编号（接着上次聊）
+    codex_isolated: bool = False  # codex_id 记在远窗独立的 Codex 目录里（ChatGPT 客户端看不到）；老对话为 False，留在主目录
     acp_id: str = ""  # ACP 引擎（Kimi 等）那边的会话编号（接着上次聊）
     pinned: bool = False  # 网页里置顶
     task_group: str = ""  # 具体任务分组，模型生成或手动指定
@@ -86,11 +87,14 @@ class Session:
 
     def __post_init__(self):
         if self.engine == "deepseek" or self.engine == "codex" and (self.model or "").startswith("deepseek"):
-            self.engine, self.model = "codex", engines.LUNA.key
+            self.engine, self.model = "codex", engines.CODEX.DEFAULT_MODEL
             self.luna_handoff_pending = True
             self.context_pct = self.context_tokens = None
             self.rewind_at = self.rewind_note = ""
             self.forking = False
+
+        if self.engine == engines.LUNA.key or self.engine == "codex" and "luna" in (self.model or "").lower():
+            self.engine, self.model = "codex", engines.CODEX.DEFAULT_MODEL
 
     @property
     def label(self) -> str:
@@ -134,9 +138,9 @@ class Registry:
         self.next_num += 1
         return n
 
-    def add(self, s: Session) -> Session:
+    def add(self, s: Session, *, make_current: bool = True) -> Session:
         self.sessions[s.num] = s
-        if s.owner == "admin":   # “当前对话”是钉钉里直接说话交给谁，只算主账号的
+        if make_current and s.owner == "admin":   # “当前对话”是钉钉里直接说话交给谁，只算主账号的
             self.current = s.num
         self.save()
         return s
@@ -162,6 +166,7 @@ class Registry:
 
 @dataclass
 class Job:
+    delegation_result: asyncio.Future[Turn] | None = field(default=None, kw_only=True)
     model_override: str = field(default="", kw_only=True)
     schedule_id: str = field(default="", kw_only=True)
     schedule_run_id: str = field(default="", kw_only=True)
@@ -217,6 +222,7 @@ class Runner:
         self.waiting: set[int] = set()   # 已经从队列里取出、在等并行名额的对话（也算在忙）
         self.dropped: set[int] = set()   # 等名额时被叫停的：拿到名额也不做了
         self.finishing: set[int] = set()   # 这一轮刚做完、结果还在处理的（也算在忙）
+        self.auto_title = False   # 头一轮做完自动起短名字（app 里打开；测试里不调模型）
 
     @property
     def default_effort(self) -> str:
@@ -313,6 +319,7 @@ class Runner:
         if not q or q.empty():
             return None
         job = q._queue.pop()  # noqa: SLF001
+        self._finish_delegation(job, Turn(started=time.time(), interrupted=True))
         return job
 
     def compacting(self, num: int) -> str:
@@ -361,8 +368,12 @@ class Runner:
 
     async def stop(self, num: int) -> bool:
         q = self.queues.get(num)
+        stopped_queued = False
         while q and not q.empty():
-            q.get_nowait()
+            job = q.get_nowait()
+            if job.delegation_result is not None:
+                self._finish_delegation(job, Turn(started=time.time(), interrupted=True))
+                stopped_queued = True
         if num in self.waiting:   # 还在等名额：拿到也不做了
             self.dropped.add(num)
             return True
@@ -377,7 +388,12 @@ class Runner:
             s = self.registry.get(num) if self.registry else None
             await engines.get(s.engine if s else None).halt(conn)
             return True
-        return bool(image_tasks)
+        return bool(image_tasks) or stopped_queued or num in self.turns
+
+    @staticmethod
+    def _finish_delegation(job: Job, turn: Turn) -> None:
+        if job.delegation_result is not None and not job.delegation_result.done():
+            job.delegation_result.set_result(turn)
 
     async def _worker(self, num: int) -> None:
         q = self.queues[num]
@@ -391,7 +407,9 @@ class Runner:
             async with contextlib.AsyncExitStack() as slot:
                 self.waiting.add(num)
                 try:   # 等名额时被取消（关机、重启）也要把“在等”清掉，不然这个对话一直算在忙
-                    await slot.enter_async_context(self._slot())
+                    # 委派工具自己限制并发。其主会话占着普通名额等待，不能用同一组名额。
+                    if job.delegation_result is None:
+                        await slot.enter_async_context(self._slot())
                 except BaseException:
                     self.dropped.discard(num)
                     raise
@@ -401,6 +419,7 @@ class Runner:
                     self.dropped.discard(num)
                     s.status = "idle"
                     self.registry.save()
+                    self._finish_delegation(job, Turn(started=time.time(), interrupted=True))
                     continue
                 turn = Turn(started=time.time(), request=_request_title(job), said=job.text[:SAID_MAX], via=job.via, last_at=time.time(), schedule_id=job.schedule_id, schedule_run_id=job.schedule_run_id)
                 if job.personal:
@@ -463,11 +482,12 @@ class Runner:
                     except Exception:  # noqa: BLE001 - 记不上消耗不影响报告
                         log.exception("记消耗失败")
                 job.finished = True
-                if self.cfg.auto_title and not (s.renamed or s.titled or turn.is_error or job.text == COMPACT):
+                if self.auto_title and not (s.renamed or s.titled or turn.is_error or job.text == COMPACT):
                     self._bg(self._auto_title(s, job.text, turn.final_text))
                 await self.on_done(s, turn)
             finally:
                 self.finishing.discard(num)
+                self._finish_delegation(job, turn)
 
     async def _run(self, s: Session, job: Job, turn: Turn) -> None:
         """跑一轮：交给这个对话的引擎（engines/）。测试里常替换掉它当假 AI。"""
@@ -480,8 +500,6 @@ class Runner:
     async def title_all(self, records_dir: Path) -> None:
         """还没起过短名字的对话（你手动改过名的除外）一个个补上：按它最近一轮你说的话和回复起。启动时跑一次。"""
         for s in list(self.registry.sessions.values()):
-            if not self.cfg.auto_title:
-                break
             from .naming import valid
             if s.renamed or (s.titled and valid(s.name)) or s.status in ("running", "queued"):
                 continue   # 早先起的长名字、起坏了的（“Here's a tit”“大会话名字：…”）也重起一次
@@ -497,7 +515,7 @@ class Runner:
     async def _auto_title(self, s: Session, asked: str, answer: str) -> None:
         """头一轮做完，按“你要做的事 + 它的回复”起个短名字（原来是你第一句话的开头，长、看不出在做什么）。"""
         from .naming import short_title
-        if not self.cfg.auto_title or s.root or engines.LUNA.refuses(self.cfg, [s.cwd, *s.add_dirs]):
+        if s.root or engines.LUNA.refuses(self.cfg, [s.cwd, *s.add_dirs]):
             return  # 受限账号和禁区资料不因辅助起名而发给 Luna
         if (t := await short_title(asked, answer)) and not s.renamed:
             s.name, s.titled = t, True
@@ -531,22 +549,22 @@ class Runner:
             log.debug("查额度失败", exc_info=True)
 
     async def _delegate_code(self, s: Session, turn: Turn, args: dict) -> dict:
-        if s.root or s.engine != 'claude' or turn.interrupted:
+        if s.root or s.owner != 'admin' or s.engine != 'claude' or turn.interrupted:
             return {'state': 'skipped', 'error': '当前对话不能委派代码'}
         from .code_delegate import CodeDelegator
         if not hasattr(self, 'code_delegate'):
-            self.code_delegate = CodeDelegator(self.registry.path.parent / 'code_jobs')
+            self.code_delegate = CodeDelegator(self.registry.path.parent)
 
         def progress(job_id, state, text):
             turn.last_at = time.time()
             agent = turn.agents.setdefault('code:' + job_id,
-                {'name': 'GPT 代码助手', 'kind': '助手', 'model': 'gpt-6.1-sol', 'model_source': 'configured', 't0': time.time(), 't1': 0})
+                {'name': 'GPT 代码助手', 'kind': '助手', 'model': engines.CODEX.DEFAULT_MODEL, 'model_source': 'configured', 't0': time.time(), 't1': 0})
             agent.update(status='running' if state in ('queued', 'running') else state, last=text)
             if state not in ('queued', 'running'):
                 agent['t1'] = time.time()
             turn.timeline.append({'t': time.time(), 'kind': 'do', 'text': text, 'detail': job_id})
 
-        task = asyncio.create_task(self.code_delegate.run(cwd=s.cwd, parent_num=s.num, args={**args, '_parent_turn': f'{s.num}-{int(turn.started)}'}, progress=progress))
+        task = asyncio.create_task(self.code_delegate.run(self, s, turn, args, progress))
         # 与生图共用父任务的取消和异常结束回收机制。
         tasks = self.image_tasks.setdefault(s.num, set())
         tasks.add(task)
@@ -554,7 +572,7 @@ class Runner:
             return await task
         except asyncio.CancelledError:
             if turn.interrupted:
-                return {'state': 'cancelled', 'error': '原任务已停止，未自动合并代码'}
+                return {'state': 'cancelled', 'error': '原任务已停止，请核对项目中是否已有改动'}
             raise
         finally:
             tasks.discard(task)

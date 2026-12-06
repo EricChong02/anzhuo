@@ -1,4 +1,4 @@
-"""扩展放在 extensions/名字/ 里，核心通过挂接点调用已启用的扩展。
+"""扩展：私有功能（比如做课）放在 extensions/名字/ 里，核心只留挂接点；导出开源版时整个目录不带，核心照样能跑。
 
 一个扩展是 extensions/名字/__init__.py 里的 setup(api, conf) -> Extension | None：
   conf 是配置里 [ext.名字] 那一节（没写这一节就不加载；写了 enabled = false 也不加载）。
@@ -162,6 +162,7 @@ class Api:
                   via: str = "", model: str = "") -> "Session | None":
         """在 folder 里新开一个对话，开头就说 text；kind = design / dev / simple（照分工表选模型）。返回新对话。"""
         before = self._b.registry.next_num
+        # 显式选型号时新建固定型号对话，后续试课反馈按课程和型号复用。
         inc = self._incoming(text, images, via)
         inc.model_override = model
         await self._b.new_session([folder] if folder else [], text, inc, note=note, kind=kind, **({"model": model} if model else {}))
@@ -175,8 +176,7 @@ class Api:
     async def send_fenced(self, request, text: str, images: list[str], num=None, model=""):
         """扩展沿用受限账号发送入口：额度、图片落盘、归属与执行沙箱保持一致。"""
         return await self._b.web._send_fenced(request, request["acct"],
-                                             {"text": text, "images": images, "num": num, "model": model}, text, [],
-                                             model_override=model)
+                                             {"text": text, "images": images, "num": num, "model": model, "feedback_model": model}, text, [])
 
     def on(self, event: str, fn: Callable, order: int = 50) -> None:
         """订阅核心事件（见 events.py）。"""

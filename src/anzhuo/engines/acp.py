@@ -33,12 +33,19 @@ class AcpEngine(Engine):
     def label(self) -> str:
         return acp_conn.ENGINES.get(self.name, {}).get("name", self.name)
 
+    @property
+    def default_effort(self) -> str | None:
+        return acp_conn.ENGINES[self.name].get("default_effort")
+
     def available(self) -> bool:
         return acp_conn.available(self.name)
 
     def models(self) -> tuple[list[str], str]:
         seen = acp_conn.MODELS_SEEN.get(self.name) or {}
-        return seen.get("models", []), seen.get("current") or "它自己配置的模型"
+        models = seen.get("models", [])
+        defaults = acp_conn.ENGINES[self.name].get("default_models", ())
+        default = next((model for model in defaults if model in models), None)
+        return models, default or (defaults[0] if defaults else seen.get("current") or "它自己配置的模型")
 
     async def halt(self, conn: Any) -> None:
         await conn.cancel()
@@ -124,17 +131,28 @@ class AcpEngine(Engine):
         turn.model = name
         turn.timeline.append({"t": time.time(), "kind": "you", "text": (job.text or "（见图）")})
         rl = role(runner, s)
+        effort = s.effort or self.default_effort or runner.default_effort or ""
         try:
             await conn.start()
             fresh = not s.acp_id
-            s.acp_id = await conn.open_session(s.acp_id or None)
-            runner.registry.save()
-            if s.model:
-                await conn.set_option("model", s.model)
-            effort = s.effort or runner.default_effort or ""
-            if effort and (want := thinking_value(effort, conn.option("thinking"))):
-                await conn.set_option("thinking", want)
+            session_id = await conn.open_session(s.acp_id or None)
+            selected = s.model
+            if s.engine == "gemini" and not selected:
+                options = (conn.option("model") or {}).get("options") or []
+                available = {option.get("value") for option in options}
+                defaults = acp_conn.ENGINES[self.name]["default_models"]
+                selected = next((model for model in defaults if model in available), defaults[0])
+            if selected:
+                changed = await conn.set_option("model", selected)
+                current = (conn.option("model") or {}).get("currentValue")
+                if s.engine == "gemini" and not changed and current != selected:
+                    raise acp_conn.AcpError(f"当前 Antigravity 账号未提供模型 {selected}，请检查订阅或另选模型。")
+            thinking = conn.option("thought_level") or conn.option("thinking")
+            if effort and (want := thinking_value(effort, thinking)):
+                await conn.set_option(thinking["id"], want)
             acp_conn.remember(s.engine, conn.option("model"))   # 记下它有哪些模型
+            s.acp_id = session_id
+            runner.registry.save()
             model = (conn.option("model") or {}).get("currentValue") or ""
             turn.model = f"{name}（{model}）" if model else name
             text = job.for_engine()
@@ -151,6 +169,8 @@ class AcpEngine(Engine):
         except acp_conn.AcpError as e:
             turn.is_error = True
             turn.error = str(e)[:300]
+            if s.engine == "gemini" and "Authentication required" in turn.error:
+                turn.error = "Gemini 需要先在远窗所在的电脑运行 agy acp --login，登录后重试。"
         finally:
             turn.accepting = False
             runner.live.pop(s.num, None)
@@ -160,7 +180,7 @@ class AcpEngine(Engine):
         turn.final_text, imgs, files = handoff(turn.final_text, s.cwd)
         turn.images += imgs
         turn.files += files
-        turn.effort = s.effort or runner.default_effort or ""
+        turn.effort = effort
 
 
 def permission_target(kind: str, known: dict, merged: dict, cwd: str) -> str | list[str]:
@@ -240,5 +260,5 @@ def thinking_value(effort: str, option: dict | None) -> str:
     """远窗的思考深度（low…max）→ 这个助手“思考”配置项里最接近的取值（各家不一样：off/on、low/high/max……）。"""
     have = [str(x.get("value")) for x in (option or {}).get("options") or []]
     prefs = {"low": ["low", "off", "minimal"], "medium": ["medium", "high", "on"], "high": ["high", "on", "medium"],
-             "xhigh": ["xhigh", "max", "high", "on"], "max": ["max", "xhigh", "high", "on"]}.get(effort, [effort])
+             "xhigh": ["xhigh", "extra", "max", "high", "on"], "max": ["max", "xhigh", "extra", "high", "on"]}.get(effort, [effort])
     return next((v for v in prefs if v in have), "")

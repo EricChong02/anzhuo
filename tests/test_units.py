@@ -407,9 +407,9 @@ def test_gemini_file_uri_handoff_and_markdown(tmp_path):
     assert f"[闯关.html](file://{html_file}#L1-L10)" in out
 
     rendered = _md(
-        "- [闯关.html](file:///Users/demo/Projects/05_工作/闯关.html#L1-L10)、"
-        "[server.ps1](file:///Users/demo/Projects/server.ps1)、"
-        "[说明](/Users/demo/a.md)、[官网](https://example.com)"
+        "- [闯关.html](file:///Users/someone/Projects/05_工作/闯关.html#L1-L10)、"
+        "[server.ps1](file:///Users/someone/Projects/server.ps1)、"
+        "[说明](/Users/someone/a.md)、[官网](https://example.com)"
     )
     assert "file://" not in rendered and "<b>闯关.html</b>" in rendered and "<b>server.ps1</b>" in rendered
     assert "<b>说明</b>" in rendered and '<a href="https://example.com">官网</a>' in rendered
@@ -421,9 +421,9 @@ def test_gemini_file_uri_handoff_and_markdown(tmp_path):
         + fn
         + "\nconst out = md("
         + json.dumps(
-            "- 学生端：[闯关.html](file:///Users/demo/Projects/05_工作/闯关.html)\n"
-            "- 教师端：[启动服务器.bat](file:///Users/demo/My Docs/启动服务器.bat)、[server.ps1](file:///Users/demo/server.ps1#L10-L20)\n"
-            "- 源码：`/Users/demo/Projects/05_工作/a.html` 与 `file:///Users/demo/Projects/05_工作/b.html`\n"
+            "- 学生端：[闯关.html](file:///Users/someone/Projects/05_工作/闯关.html)\n"
+            "- 教师端：[启动服务器.bat](file:///Users/someone/My Docs/启动服务器.bat)、[server.ps1](file:///Users/someone/server.ps1#L10-L20)\n"
+            "- 源码：`/Users/someone/Projects/05_工作/a.html` 与 `file:///Users/someone/Projects/05_工作/b.html`\n"
             "- 外部：[官网](https://example.com) 与 [过程](/_x/t/1-1)"
         )
         + ");\nconsole.log(out);"
@@ -432,8 +432,8 @@ def test_gemini_file_uri_handoff_and_markdown(tmp_path):
     assert "(file://" not in html_out and 'href="file:' not in html_out
     assert "<b>闯关.html</b>" in html_out
     assert "<b>启动服务器.bat</b>、<b>server.ps1</b>" in html_out
-    assert '<code title="/Users/demo/Projects/05_工作/a.html">a.html</code>' in html_out
-    assert '<code title="file:///Users/demo/Projects/05_工作/b.html">b.html</code>' in html_out
+    assert '<code title="/Users/someone/Projects/05_工作/a.html">a.html</code>' in html_out
+    assert '<code title="file:///Users/someone/Projects/05_工作/b.html">b.html</code>' in html_out
     assert '<a href="https://example.com" target="_blank">官网</a>' in html_out
     assert '<a href="/_x/t/1-1" target="_blank">过程</a>' in html_out
 

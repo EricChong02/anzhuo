@@ -127,14 +127,20 @@ def main():
             send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {
                 "loadSession": True, "sessionCapabilities": {"resume": {}, "additionalDirectories": {}}}}})
         elif method in ("session/new", "session/resume"):
+            models = [{"value": "fake-1", "name": "Fake 1"}, {"value": "fake-2", "name": "Fake 2"}]
+            if os.environ.get("FAKE_ACP_HYDROGEN"):
+                models.append({"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"})
             sid = params.get("sessionId") or f"s-{int(time.time() * 1000)}"
-            send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid, "configOptions": [
+            config_options = [
                 {"type": "select", "id": "model", "category": "model", "currentValue": "fake-1",
-                 "options": [{"value": "fake-1", "name": "Fake 1"}, {"value": "fake-2", "name": "Fake 2"}]},
+                 "options": models},
                 {"type": "select", "id": "thinking", "category": "thought_level", "currentValue": "on",
-                 "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}]}]}})
+                 "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"},
+                             {"value": "high", "name": "High"}, {"value": "medium", "name": "Medium"}]}]
+            send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid, "configOptions": config_options}})
         elif method == "session/set_config_option":
-            send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": []}})
+            next(option for option in config_options if option["id"] == params["configId"])["currentValue"] = params["value"]
+            send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": config_options}})
         elif method == "session/prompt":
             text = "".join(b.get("text", "") for b in params.get("prompt") or [] if b.get("type") == "text")
             threading.Thread(target=run_prompt, args=(rid, params["sessionId"], text), daemon=True).start()

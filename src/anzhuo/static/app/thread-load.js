@@ -47,30 +47,45 @@ function showCached(num) {
   if (v) try { renderThread(JSON.parse(v)); } catch (e) {}
 }
 
-let threadRequested = 0, threadApplied = 0;
+let threadRequested = 0, threadApplied = 0, retryThread = 0;
 async function loadThread() {
   // 后台通知仍更新列表；只有实际打开对话时才读取，避免请求顺带清掉未读。
   if (!sel || document.hidden || (matchMedia('(max-width:820px)').matches && !$('#app').classList.contains('in'))) return;
+  const hit = searchHit, feed = $('#feed'), num = sel, request = ++threadRequested;
+  const acknowledged = new Set((pending[num] || []).filter(p => p.acked));
+  const current = () => num === sel && feed === $('#feed') && hit === searchHit;
+  const retry = () => {
+    if (!current() || request < threadApplied) return;
+    clearTimeout(retryThread);
+    retryThread = setTimeout(() => { if (current()) loadThread(); }, 3000);
+  };
   try {
-    const hit = searchHit, feed = $('#feed'), request = ++threadRequested;
     const suffix = hit ? '?' + new URLSearchParams({source: hit.source, target: hit.target}) : '';
-    const d = await api('thread/' + sel + suffix);
-    if (request < threadApplied || d.num !== sel || feed !== $('#feed') || hit !== searchHit) return;
+    const d = await api('thread/' + num + suffix, null, {signal: AbortSignal.timeout(60000), priority: 'high'});
+    if (request < threadApplied || !current()) return;
+    if (d.num !== num) throw new Error('对话详情返回异常');
     threadApplied = request;
+    clearTimeout(retryThread);
     if (d.redirect) { await loadSessions(); if (request === threadApplied && feed === $('#feed') && sel === d.num) followRelay(d.redirect); return; }
-    if (!hit) cacheThread(d);
+
     if (hit && !hit.jumped && !d.items.some(i => i.search_hit)) {
       searchHit = null;
       toast('这条消息已变动，请重新搜索');
     }
+    if (d.usage?.busy === false && acknowledged.size) {
+      pending[num] = (pending[num] || []).filter(p => !acknowledged.has(p));
+    }
     const key = JSON.stringify(d) + JSON.stringify(pending[d.num] || []);
     const selText = getSelection && getSelection(); const reading = selText && !selText.isCollapsed && $('#feed') && $('#feed').contains(selText.anchorNode);
-    if (key !== lastKey && !reading) {
-      lastKey = key; renderThread(d);
+    if (key !== lastKey && reading) { retry(); return; }
+    if (key !== lastKey) {
+      if (!hit) cacheThread(d);
+      renderThread(d);
+      lastKey = key;
       // 服务端已在读取完成回复时标记已读，让新完成及时归回原任务分类。
       if (!d.live && sessions.some(s => s.num === d.num && s.unread)) loadSessions();
     }
-  } catch (e) { if (e.message !== 'login') console.warn(e); }
+  } catch (e) { if (e.message !== 'login') { console.warn(e); retry(); } }
 }
 
 function shrink(file) {

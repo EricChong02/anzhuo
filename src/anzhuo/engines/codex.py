@@ -49,7 +49,7 @@ class CodexEngine(Engine):
         return codex_conn.codex_bin() is not None
 
     def models(self) -> tuple[list[str], str]:
-        return list(codex_conn.MODELS_SEEN), self.DEFAULT_MODEL
+        return [m for m in codex_conn.MODELS_SEEN if "luna" not in m.lower()], self.DEFAULT_MODEL
 
     def limits(self, runner: "Runner") -> dict:
         return runner.limits_gpt
@@ -84,14 +84,17 @@ class CodexEngine(Engine):
     async def run(self, runner: "Runner", s: "Session", job: "Job", turn: "Turn") -> None:
         """开或接着会话 → 开一轮 → 把事件翻成和 Claude 一样的步骤、说明、回复；正在写的回复边写边给网页。
         只能写对话所在的文件夹（workspace-write，可联网）。"""
-        if not s.model:
+        if not s.model or "luna" in s.model.lower():
             s.model = self.DEFAULT_MODEL
         protected = tuple(n for n in (getattr(runner.cfg, "deepseek_block", []) or []) if n) if s.model == LUNA_MODEL else ()
         if protected and (hit := LunaEngine().refuses(runner.cfg, [s.cwd, *s.add_dirs, *job.images])):
             raise ValueError(f"工作目录或附件位于“{hit}”，无法交给 GPT-6 Luna")
         await check_folders(s)
-        checkpoints = Checkpoints(runner.registry.path.parent / "checkpoints")
-        if job.text != COMPACT:
+        delegated = job.delegation_result is not None
+        if delegated and turn.interrupted:
+            return
+        checkpoints = None if delegated else Checkpoints(runner.registry.path.parent / "checkpoints")
+        if checkpoints and job.text != COMPACT:
             try:
                 turn.checkpoint_before = await asyncio.to_thread(checkpoints.capture, [s.cwd, *s.add_dirs])
             except OSError:
@@ -171,11 +174,13 @@ class CodexEngine(Engine):
                 if method == "item/tool/call":
                     return {"success": False, "contentItems": [{"type": "inputText", "text": "目录访问受限"}]}
                 return {"decision": "denied" if method in ("execCommandApproval", "applyPatchApproval") else "decline"}
-            if protected:
+            if delegated or protected:
                 if method in ("execCommandApproval", "applyPatchApproval"):
                     return {"decision": "denied"}
                 if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
                     return {"decision": "decline"}
+                if delegated:
+                    return None
             if method in COMMAND_APPROVALS:
                 return await approve_command(runner, s, turn, method, prm)
             if method == "item/fileChange/requestApproval":
@@ -196,17 +201,23 @@ class CodexEngine(Engine):
         rl = dict(role(runner, s))
         recall = None if rl or protected else memory_tool.recall_tool(runner, s, turn, job)
         from ..collaboration import tools as collaboration_tools, RULES as collaboration_rules
-        rl["tools"] = [*(rl.get("tools") or []), *collaboration_tools(runner, s, turn)]
-        if recall:
-            rl["tools"].append(recall)
-        rl["append"] = rl.get("append", "") + collaboration_rules
+        if delegated:
+            from ..code_delegate import RULES
+            rl["tools"], rl["append"] = [], RULES
+        else:
+            rl["tools"] = [*(rl.get("tools") or []), *collaboration_tools(runner, s, turn)]
+            if recall:
+                rl["tools"].append(recall)
+            rl["append"] = rl.get("append", "") + collaboration_rules
         handlers = {t.name: t.handler for t in rl.get("tools") or []}
         specs = [{"type": "function", "name": t.name, "description": t.description, "inputSchema": t.input_schema}
                  for t in rl.get("tools") or []]
         options = {"tools": specs} if specs else {}
         if protected:
             options["blocked_prefixes"] = protected
-        conn = codex_conn.CodexConn(s.cwd, on_event, on_request, **options)
+        if delegated:
+            options["delegated"] = True
+        conn = codex_conn.CodexConn(s.cwd, on_event, on_request, home=codex_conn.home_for(s), **options)
         conn.manage_native_memory = job.manage_native_memory
         runner.live[s.num] = conn
         turn.model = "GPT（Codex）"
@@ -226,7 +237,9 @@ class CodexEngine(Engine):
                 s.context_pct = s.context_tokens = None
                 runner.registry.save()
             else:
-                s.codex_id = await conn.open_thread(s.codex_id, codex_instructions(runner.language, runner.extra_instructions) + "\n" + rl.get("append", ""),
+                if not s.codex_id:
+                    s.codex_isolated = True
+                s.codex_id = await conn.open_thread(s.codex_id, codex_instructions(runner.language, "" if delegated else runner.extra_instructions) + "\n" + rl.get("append", ""),
                                                     s.model or None)
             turn.model = f"GPT（{conn.model}）" if conn.model else turn.model
             if job.text == COMPACT:   # 压缩上下文
@@ -238,6 +251,8 @@ class CodexEngine(Engine):
                 if before is not None:
                     s.context_pct = turn.context_pct = s.context_tokens = None   # 压完的用量等下一轮再报
             else:
+                if delegated and turn.interrupted:
+                    return
                 text = job.for_engine()
                 if s.luna_handoff_pending:
                     from .. import relay
@@ -250,6 +265,8 @@ class CodexEngine(Engine):
                     context = relay.handoff(s, records) + "\n" + s.last_summary
                     text = "历史对话参考资料：\n" + context + "\n\n用户这次说：\n" + text
                 turn.codex_turn_id = await conn.start_turn(text, job.images, effort, s.model or None)
+                if delegated and turn.interrupted:
+                    await conn.interrupt()
                 await conn.done.wait()
                 # Codex 没有 Stop 钩子：做完再看一眼（unfinished），该汇报没汇报就接着补一轮；回复仍用补之前那段
                 if conn.turn_status == "completed" and not turn.interrupted and (why := self.unfinished(runner, s, turn, False)):
@@ -269,7 +286,7 @@ class CodexEngine(Engine):
             turn.accepting = False
             runner.live.pop(s.num, None)
             await conn.close()
-            if turn.checkpoint_before:
+            if checkpoints and turn.checkpoint_before:
                 try:
                     turn.checkpoint_after = await asyncio.to_thread(checkpoints.capture, [s.cwd, *s.add_dirs])
                 except OSError:
@@ -294,7 +311,7 @@ class CodexEngine(Engine):
 class LunaEngine(CodexEngine):
     """固定型号的 Codex 入口，与其它 GPT 型号共用登录和额度。"""
     key, label = LUNA_MODEL, "GPT-6 Luna"
-    has_quota = False  # Codex 引擎已经查询同一份额度
+    has_quota = False  # 这是固定型号的入口，实际对话统一由 CODEX 查询同一份额度
 
     def models(self):
         return [self.key], self.key

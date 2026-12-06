@@ -1,7 +1,7 @@
 """ACP 引擎：用 Agent Client Protocol（stdio 上一行一条 JSON-RPC）让别家的编程助手干活。
 
 Claude（claude-agent-sdk）和 GPT（Codex app-server）照旧走各自的连接；新加的助手都走这里。
-先接 Kimi（kimi acp）；要加别的，在 ENGINES 里登记启动命令即可。
+Kimi 和 Gemini 走这里；要加别的，在 ENGINES 里登记启动命令。
 ACP 没有“干活中途插话”，中途说的话排到下一轮；也没有回退 / 分叉。
 """
 from __future__ import annotations
@@ -11,7 +11,6 @@ import base64
 import json
 import logging
 import mimetypes
-import re
 import shutil
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -20,28 +19,13 @@ log = logging.getLogger(__name__)
 
 # 引擎 → 名字、启动命令（第一个词在 PATH 里找）
 ENGINES: dict[str, dict] = {
-    "gemini": {"name": "Gemini", "cmd": ["agy", "acp"]},
     "kimi": {"name": "Kimi", "cmd": ["kimi", "acp"]},
+    "gemini": {
+        "name": "Gemini", "cmd": ["agy", "acp"],
+        "default_models": ("gemini-4-hydrogen", "gemini-4-hydrogen-high"),
+        "default_effort": "high",
+    },
 }
-
-
-def configure(custom: dict) -> None:
-    """从本机配置登记额外的 stdio ACP 助手。先校验整张表，再替换旧配置。"""
-    additions = {}
-    for key, spec in custom.items():
-        if not re.fullmatch(r"custom-[a-z0-9][a-z0-9-]*", key):
-            raise ValueError(f"ACP 标识 {key} 应使用 custom- 加小写字母、数字或连字符")
-        cmd = spec.get("cmd") if isinstance(spec, dict) else None
-        if not isinstance(cmd, list) or not cmd or not all(isinstance(arg, str) and arg.strip() for arg in cmd):
-            raise ValueError(f"acp.{key}.cmd 应为包含可执行文件及参数的字符串数组")
-        name = spec.get("name", key)
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"acp.{key}.name 应为显示名称")
-        additions[key] = {"name": name, "cmd": cmd}
-    for key in list(ENGINES):
-        if key.startswith("custom-"):
-            del ENGINES[key]
-    ENGINES.update(additions)
 
 
 # 各引擎见过的模型：{引擎: {"models": [...], "current": 默认}}（开会话时它会报一次；启动时探一下）

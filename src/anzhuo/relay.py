@@ -99,7 +99,8 @@ def transcript(s) -> str:
     """原对话的完整记录文件（新对话要细节时去翻）。"""
     if s.claude_id and (p := thread.transcript_path(s.claude_id)):
         return str(p)
-    if s.codex_id and (hits := sorted((Path.home() / ".codex" / "sessions").glob(f"*/*/*/rollout-*{s.codex_id}.jsonl"))):
+    from .codex import home_for
+    if s.codex_id and (hits := sorted((home_for(s) / "sessions").glob(f"*/*/*/rollout-*{s.codex_id}.jsonl"))):
         return str(hits[-1])
     return ""
 

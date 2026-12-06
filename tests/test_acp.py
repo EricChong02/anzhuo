@@ -10,7 +10,7 @@ from anzhuo.engines import policy
 from anzhuo import acp
 from anzhuo.app import Bridge
 from anzhuo.intent import inline_overrides
-from anzhuo.config import Config, load_config
+from anzhuo.config import Config
 from anzhuo.dingtalk import Incoming
 from anzhuo.sessions import Job, Runner, Session
 
@@ -24,11 +24,7 @@ def fake(monkeypatch, tmp_path):
     """登记一个叫 fake 的 ACP 引擎，启动的是假助手；它收到的请求记在 log 里。"""
     log = tmp_path / "acp.log"
     monkeypatch.setenv("FAKE_ACP_LOG", str(log))
-    config = tmp_path / "config.toml"
-    cmd = json.dumps([sys.executable, str(AGENT)])
-    config.write_text(f'[acp.custom-fake]\nname = "假助手"\ncmd = {cmd}\n', encoding="utf-8")
-    monkeypatch.setattr(acp, "ENGINES", acp.ENGINES.copy())
-    acp.configure(load_config(config).acp)
+    monkeypatch.setitem(acp.ENGINES, "fake", {"name": "假助手", "cmd": [sys.executable, str(AGENT)]})
 
     async def no_usage(self, force=False):
         pass
@@ -62,7 +58,7 @@ async def _wait(b, num, timeout=20):
 def test_full_turn_and_resume(tmp_path, fake):
     async def go():
         b = _bridge(tmp_path)
-        s = Session(num=1, name="t", cwd=str(tmp_path), engine="custom-fake", effort="low")
+        s = Session(num=1, name="t", cwd=str(tmp_path), engine="fake", effort="low")
         b.registry.add(s)
         b.runner.submit(s, Job(text="整理一下", via="web"))
         t = await _wait(b, 1)
@@ -101,7 +97,7 @@ def test_dangerous_command_waits_for_you(tmp_path, fake, monkeypatch):
 
     async def go():
         b = _bridge(tmp_path)
-        s = Session(num=1, name="t", cwd=str(tmp_path), engine="custom-fake")
+        s = Session(num=1, name="t", cwd=str(tmp_path), engine="fake")
         b.registry.add(s)
         b.runner.submit(s, Job(text="push 一下", via="web"))
         t = await _wait(b, 1)
@@ -113,7 +109,7 @@ def test_dangerous_command_waits_for_you(tmp_path, fake, monkeypatch):
 def test_stop_cancels(tmp_path, fake):
     async def go():
         b = _bridge(tmp_path)
-        s = Session(num=1, name="t", cwd=str(tmp_path), engine="custom-fake")
+        s = Session(num=1, name="t", cwd=str(tmp_path), engine="fake")
         b.registry.add(s)
         b.runner.submit(s, Job(text="慢慢做", via="web"))
         for _ in range(100):
@@ -131,7 +127,7 @@ def test_stop_cancels(tmp_path, fake):
 def test_error_is_shown(tmp_path, fake):
     async def go():
         b = _bridge(tmp_path)
-        s = Session(num=1, name="t", cwd=str(tmp_path), engine="custom-fake")
+        s = Session(num=1, name="t", cwd=str(tmp_path), engine="fake")
         b.registry.add(s)
         b.runner.submit(s, Job(text="订阅问题", via="web"))
         t = await _wait(b, 1)
@@ -188,7 +184,7 @@ def test_inject_while_running_is_queued(tmp_path, fake):
     """ACP 没有中途插话：正在做时再说一句，排到下一轮。"""
     async def go():
         b = _bridge(tmp_path)
-        s = Session(num=1, name="t", cwd=str(tmp_path), engine="custom-fake")
+        s = Session(num=1, name="t", cwd=str(tmp_path), engine="fake")
         b.registry.add(s)
         b.runner.submit(s, Job(text="慢慢做", via="web"))
         for _ in range(100):
@@ -219,7 +215,7 @@ def test_unknown_command_asks(tmp_path, fake, monkeypatch):
 
     async def go():
         b = _bridge(tmp_path)
-        s = Session(num=1, name="t", cwd=str(tmp_path), engine="custom-fake")
+        s = Session(num=1, name="t", cwd=str(tmp_path), engine="fake")
         b.registry.add(s)
         b.runner.submit(s, Job(text="神秘命令", via="web"))
         t = await _wait(b, 1)
@@ -245,7 +241,7 @@ def test_acp_move_and_delete_paths():
 def test_acp_close_cancels_tasks(fake):
     """关连接时读输出的后台任务一起收掉，不挂在事件循环里。"""
     async def go():
-        conn = acp.AcpConn("custom-fake", str(Path.cwd()), lambda u: None)
+        conn = acp.AcpConn("fake", str(Path.cwd()), lambda u: None)
         await conn.start()
         tasks = list(conn._tasks)
         assert tasks
@@ -276,7 +272,7 @@ def test_delete_judged_like_rm(tmp_path, fake, monkeypatch):
 
     async def go():
         b = _bridge(tmp_path)
-        s = Session(num=1, name="t", cwd=str(tmp_path), engine="custom-fake")
+        s = Session(num=1, name="t", cwd=str(tmp_path), engine="fake")
         b.registry.add(s)
         b.runner.submit(s, Job(text="删掉那个文件", via="web"))
         t = await _wait(b, 1)
@@ -294,11 +290,43 @@ def test_delete_judged_like_rm(tmp_path, fake, monkeypatch):
 def test_conn_keeps_and_cancels_its_tasks(tmp_path, fake):
     """读输出、读 stderr 的协程留着引用，关闭连接时一并收掉，不留在事件循环里。"""
     async def go():
-        conn = acp.AcpConn("custom-fake", str(tmp_path), lambda u: None)
+        conn = acp.AcpConn("fake", str(tmp_path), lambda u: None)
         await conn.start()
         tasks = list(conn._tasks)
         assert len(tasks) == 2 and not any(t.done() for t in tasks)
         await conn.close()
         assert all(t.done() for t in tasks)
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("has_hydrogen, requested, effort, expected", [
+    (True, None, None, "gemini-4-hydrogen"),
+    (True, "fake-2", "medium", "fake-2"),
+    (False, None, None, None),
+])
+def test_pick_gemini_and_default_to_hydrogen(tmp_path, fake, monkeypatch, has_hydrogen, requested, effort, expected):
+    monkeypatch.setitem(acp.ENGINES["gemini"], "cmd", acp.ENGINES["fake"]["cmd"])
+    monkeypatch.setattr(acp, "MODELS_SEEN", {})
+    if has_hydrogen:
+        monkeypatch.setenv("FAKE_ACP_HYDROGEN", "1")
+
+    async def go():
+        b = _bridge(tmp_path)
+        await b.start_session(1, tmp_path, [], "用 Gemini 整理一下", web("用 Gemini 整理一下"), engine_model=requested, effort=effort)
+        session = b.registry.get(1)
+        assert session.engine == "gemini"
+        turn = await _wait(b, 1)
+        if expected:
+            assert not turn.is_error, turn.error
+            assert turn.model == f"Gemini（{expected}）"
+            assert turn.effort == (effort or "high")
+            assert any(call["method"] == "session/set_config_option" and call["params"]["configId"] == "thinking"
+                       and call["params"]["value"] == turn.effort for call in fake())
+            assert any(call["method"] == "session/set_config_option" and call["params"]["value"] == expected for call in fake())
+        else:
+            assert turn.is_error and "hydrogen" in turn.error
+            assert not session.acp_id
+            assert not any(call["method"] == "session/prompt" for call in fake())
 
     asyncio.run(go())

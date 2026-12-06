@@ -72,6 +72,8 @@ def display_model(model_id: str) -> str:
     if mid.startswith("claude-"):
         label = model_name(mid)
         return "Claude " + label if label != mid else mid
+    if mid in ("gemini-4-hydrogen", "gemini-4-hydrogen-high"):
+        return "Gemini 4 Hydrogen"
     if mid.lower().startswith("gpt-"):
         return "GPT-" + mid[4:].replace("-", " ").title()
     return mid
@@ -80,7 +82,7 @@ def display_model(model_id: str) -> str:
 def model_options() -> list[list[str]]:
     return [[key, display_model(MODELS[key])] for key in ("opus", "sonnet", "haiku", "fable")] + [
         [e.key, (display_model(engines.CODEX.DEFAULT_MODEL) or e.label) if e is engines.CODEX else e.label]
-        for e in engines.known() if e.pick_model == "own" and (e is engines.CODEX or e.available())]
+        for e in engines.known() if e is not engines.LUNA and e.pick_model == "own" and (e is engines.CODEX or e.available())]
 
 def _md(text: str) -> str:
     """回复里的 Markdown 粗略转成 HTML：转义后只处理加粗、行内代码和链接，其余保留换行。"""

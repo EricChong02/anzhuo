@@ -162,6 +162,19 @@ button.st-r{cursor:pointer} @media (hover:hover){button.st-r:hover{background:va
       if (r.status === 401) { location.href = '/_x/login?next=' + encodeURIComponent('/_x/#admin'); return; }
       if (!r.ok) throw new Error();
       data = await r.json();
+      const split = data.fields.find(f => f.key === 'split');
+      if (split) {
+        const isLuna = id => /luna/i.test(id || '');
+        split.picks = split.picks.filter(([id]) => !isLuna(id));
+        for (const [id, models] of Object.entries(split.engine_models || {})) {
+          split.engine_models[id] = models.filter(model => !isLuna(model));
+        }
+        for (const row of Object.values(data.values.split || {})) {
+          if (isLuna(row.use)) row.use = 'gpt';
+          if (isLuna(row.model)) row.model = '';
+          if (isLuna(row.backup)) row.backup = '';
+        }
+      }
     } catch (e) { if (!quiet) col.innerHTML = '<div class="ac-empty">没读到设置，稍后再试</div>'; return; }
     if (col.isConnected) draw();
   }

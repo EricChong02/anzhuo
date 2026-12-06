@@ -41,7 +41,7 @@ def test_course_account_boundaries(tmp_path):
             assert d["num"] == own.num
             assert (await c.get("/_x/ext/course/api/course", params={"course": "/workspace/_drafts/b/course.json"})).status == 403
             called = []
-            async def send_fenced(request, acct, data, text, streamed, **kwargs):
+            async def send_fenced(request, acct, data, text, streamed):
                 called.append((request["owner"], acct, data))
                 return web.json_response({"ok": True, "num": own.num})
             real_send_fenced = b.web._send_fenced
@@ -55,11 +55,11 @@ def test_course_account_boundaries(tmp_path):
             assert (await c.post("/_x/ext/course/api/feedback", json={**payload, "course": "/workspace/_drafts/b/course.json"})).status == 403
             b.web.base = "https://x.example"
             assert (await c.post("/_x/ext/course/api/feedback", json=payload, headers={"Origin": "https://evil.invalid"})).status == 403
-            published = root / "topics/example/a"
+            published = root / "topics/bx1/a"
             published.parent.mkdir(parents=True)
             lesson.rename(published)
-            b.web.accounts["user"].update(root=str(published), course="topics/example/a")
-            current = "/workspace/topics/example/a/course.json"
+            b.web.accounts["user"].update(root=str(published), course="topics/bx1/a")
+            current = "/workspace/topics/bx1/a/course.json"
             r = await c.get("/studio-preview.html", params={"course": url, "xe_sec": "sec-1", "xe_scr": "2"}, allow_redirects=False)
             assert r.status == 302
             from yarl import URL
@@ -68,7 +68,7 @@ def test_course_account_boundaries(tmp_path):
             assert r.status == 200 and "feedback.js" in await r.text()
             assert (await c.get(current)).status == 200
             assert (await c.get(url)).status == 403
-            _course(root, "topics/example/b")
+            _course(root, "topics/bx1/b")
             r = await c.get("/studio-preview.html", params={"course": "/workspace/_drafts/b/course.json"})
             assert r.status == 403
             r = await c.get("/_x/ext/course/api/course", params={"course": current})

@@ -155,7 +155,9 @@ def week_report(turns: list[dict], labels: dict[str, str], costs: dict[str, floa
     said = [r for r in turns if labels.get(r["id"]) != "系统"]
     # 撞了 5 小时 / 周额度停下的不算白干：额度恢复后接着做，前面做的都还在
     capped = lambda r: "hit your" in (r.get("error") or "") and "limit" in (r.get("error") or "")
-    wasted = [r for r in turns if (r.get("title") in ("出错了", "停下了") or r.get("error")) and not capped(r)]
+    # 出错才算白干；你中途叫停的（停下了）多半已经改了文件、跑了验收，单列，不算白干
+    stopped = [r for r in turns if r.get("title") == "停下了"]
+    wasted = [r for r in turns if (r.get("title") == "出错了" or r.get("error")) and r.get("title") != "停下了" and not capped(r)]
     relay = [r for r in turns if (r.get("said") or "").startswith(RELAY_HEAD)]
     cost_of = lambda rs: sum(costs.get(r["id"], 0.0) for r in rs)
     per_task = [t["cost"] for t in tasks.values()]
@@ -168,7 +170,7 @@ def week_report(turns: list[dict], labels: dict[str, str], costs: dict[str, floa
         "per_task_median": pct(median(per_task)) if per_task else None,
         "per_task_mean": pct(sum(per_task) / len(per_task)) if per_task else None,
         "rework": len(rw), "rework_rate": round(100 * len(rw) / len(said)) if said else 0, "rework_share": share(rw),
-        "wasted": len(wasted), "wasted_share": share(wasted), "relay": len(relay), "relay_share": share(relay),
+        "wasted": len(wasted), "wasted_share": share(wasted), "stopped": len(stopped), "stopped_share": share(stopped), "relay": len(relay), "relay_share": share(relay),
         "feedback": sum((r.get("said") or "").startswith("（试课反馈）") for r in turns),
         "unjudged": sum(labels.get(r["id"]) == "未判" for r in turns),
         "top": [{**t, "cost": round(t["cost"], 1), "pct": pct(t["cost"])} for t in top],
@@ -263,7 +265,8 @@ def markdown(reps: list[dict], now: float | None = None) -> str:
             ("平均每件花的周额度", [f(r["per_task_mean"]) for r in reps]),
             ("返工（轮 · 占你说的话）", [f"{r['rework']} · {r['rework_rate']}%" for r in reps]),
             ("返工花掉的", [f"{r['rework_share']}%" for r in reps]),
-            ("出错、停下（轮 · 花掉的）", [f"{r['wasted']} · {r['wasted_share']}%" for r in reps]),
+            ("出错（轮 · 花掉的）", [f"{r['wasted']} · {r['wasted_share']}%" for r in reps]),
+            ("你中途叫停（轮 · 花掉的，不算白干）", [f"{r['stopped']} · {r['stopped_share']}%" if "stopped" in r else "—" for r in reps]),
             ("接力写交接（轮 · 花掉的）", [f"{r['relay']} · {r['relay_share']}%" for r in reps])]
     out = ["| | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
     out += [f"| {k} | " + " | ".join(v) + " |" for k, v in rows]

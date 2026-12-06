@@ -98,9 +98,22 @@ function renderRelay(d) {
   relayReady = d.can_relay && !d.live && !d.usage?.busy && !d.limit ? d.num : 0;
   usageRelay = {num: d.num, targets: d.can_relay && !d.live && !d.limit ? d.relay_targets || [] : []};   // 换模型接力放进“上下文”小窗
   if (relayWait === d.num && d.relay_to) { relayWait = 0; el.hidden = true; return setTimeout(() => followRelay(d.relay_to)); }
-  el.hidden = !running; el.className = 'relay' + (running ? ' running' : '');
+  // 上下文超过 20 万：每一步都要重读这一大段，换件事开新对话更省（2026-12-05同意）。只提示一次，关了这个对话就不再出
+  const big = !running && !d.live && !d.limit && !d.relay_to && d.engine === 'claude' && (d.usage?.tokens || 0) >= NEW_HINT_AT
+    && !localStorage.getItem('newhint:' + d.num);
+  el.hidden = !running && !big; el.className = 'relay' + (running ? ' running' : '');
   if (running) el.innerHTML = '<i class="spin"></i> 正在整理上下文…';
+  else if (big) {
+    el.innerHTML = `<span class="rt">上下文已约 ${wan(d.usage.tokens)} token，换件事开新对话更省</span>
+      <button class="pill" id="newHere">开新对话</button><button class="icon-btn" id="newHintX" title="不再提示">${ICON.close}</button>`;
+    $('#newHere').onclick = () => { const draft = $('#ta')?.value || ''; newHere = d.cwd; openNew(false, NEW_HERE); if (draft && $('#ta')) { $('#ta').value = draft; $('#ta').dispatchEvent(new Event('input')); } };
+    $('#newHintX').onclick = () => { localStorage.setItem('newhint:' + d.num, '1'); el.hidden = true; };
+  }
 }
+const NEW_HINT_AT = 200000, NEW_HERE = '__here';
+let newHere = '';
+// “开新对话”：新对话的“在哪做”预先选好原来那个文件夹
+XE.on('where', p => p === NEW_HERE && newHere ? {v: NEW_HERE, ic: 'folder', t: newHere.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || newHere, send: {folder: newHere}} : null);
 
 // 换到别家 / 别的型号接力的按钮：那家额度偏紧、告急时悬停说一声
 const relayAlt = (a, text, cls = '') => `<button class="${cls}" data-relay="${esc(a.to)}" title="${a.level && a.level !== '充足' ? esc(a.label + ' 额度' + a.level) : '接力到新对话，换 ' + esc(a.label)}">${esc(text)}</button>`;

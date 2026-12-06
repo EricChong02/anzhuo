@@ -71,14 +71,14 @@ def inline_overrides(text: str) -> tuple[str | None, str | None]:
     model = effort = None
     if m := re.search(r"(?:用|换成|改用|切到|模型)\s*(opus|sonnet|haiku|fable)", text, re.I):
         model = MODELS[m.group(1).lower()]
-    elif re.search(r"(?:用|交给|让|切到|换成|模型)\s*(?:(?:gpt(?:-6)?|codex)[- ]*)?luna(?![A-Za-z0-9])", text, re.I):
-        model = engines.LUNA.key
+    elif re.search(r"(?:用|交给|让|切到|换成|模型)\s*(?:(?:gpt(?:-6)?|codex)[- ]*)?luna\b", text, re.I):
+        model = "gpt"
     elif re.search(r"(?:用|交给|让)\s*(codex|gpt|chatgpt)", text, re.I):
         model = "gpt"
     elif re.search(r"(?:用|交给|让)\s*deepseek", text, re.I):
-        model = engines.LUNA.key
-    elif re.search(r"(?:用|交给|让)\s*kimi", text, re.I):   # ACP 引擎：模型那一栏就写引擎名
-        model = "kimi"
+        model = "gpt"
+    elif m := re.search(r"(?:用|交给|让)\s*(kimi|gemini)", text, re.I):
+        model = m.group(1).lower()
     if m := re.search(r"(?:深度|思考)\s*(?:调到|调成|改成|设为|用|开)?\s*(很高|最高|低|中|高)", text):
         effort = EFFORTS[m.group(1)]
     return model, effort
@@ -88,13 +88,13 @@ KIND_CN = {"design": "设计与前端", "work": "工作与文档", "dev": "开�
 
 
 def said_engine_model(engine: str, text: str) -> str | None:
-    """话里点了别家的型号：“用 gpt luna”“codex 用 terra”→ Codex 能用的同名型号里最新的那个。"""
+    """话里点了别家的型号：“用 gpt sol”“codex 用 terra”→ Codex 能用的同名型号里最新的那个。"""
     models, _ = engines.get(engine).models()
     if engine == engines.CODEX.name:
-        m = re.search(r"(?:gpt|codex)\S{0,3}\s*(?:用\s*)?(sol|terra|luna|astra)", text, re.I)
+        m = re.search(r"(?:gpt|codex)\S{0,3}\s*(?:用\s*)?(sol|terra|astra)", text, re.I)
         return next((x for x in models if m and m.group(1).lower() in x.lower()), None)
     if engine == "deepseek":
-        return engines.LUNA.key
+        return engines.CODEX.DEFAULT_MODEL
     return None
 
 

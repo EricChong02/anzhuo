@@ -41,15 +41,51 @@ async def value_loop(b: Bridge) -> None:
             done = [w for w in value_report.weeks(b.spend.snaps) if time.time() - w[1] > 3600]
             fresh = time.time() - old.get("at", 0) < 86400
             if done and (not fresh or not any(r["start"] == done[-1][0] for r in old.get("weeks", []))):
-                reps = await asyncio.to_thread(value_report.build, b.data_dir, b.registry.sessions, b.spend.snaps, b.spend)
+                reps = await asyncio.to_thread(value_report.build, b.data_dir, b.registry.sessions, b.spend.snaps, b.spend, value_report.luna_ask)
                 new_week = not any(r["start"] == done[-1][0] and time.time() - r["end"] > 3600 for r in old.get("weeks", []))
                 value_report.save(path, reps)
                 last = next((r for r in reversed(reps) if r["start"] == done[-1][0]), None)
+                num = post_value_report(b, last, value_report.markdown(reps)) if last else None
                 if new_week and last and old and b.web.enabled:
-                    await b.web.notify("admin", "上周额度换来了什么", value_report.summary_line(last))
+                    await b.web.notify("admin", "上周额度换来了什么", value_report.summary_line(last), num)
+            elif done and (last := next((r for r in old.get("weeks", []) if r["start"] == done[-1][0]), None)):
+                post_value_report(b, last, old.get("md", ""))   # 已推送过、还没写进对话的（如 12-05 那周），补进去
         except Exception:  # noqa: BLE001
             log.warning("算每周额度报告失败", exc_info=True)
         await asyncio.sleep(6 * 3600)
+
+
+VALUE_THREAD = "value_report"
+
+
+def post_value_report(b: Bridge, last: dict, md: str) -> int | None:
+    """把一周的报告写进固定的“每周额度报告”对话（直接写一条回复记录，不调用模型）；推送点开就到这里。
+    这一周已经写过就不再写，返回对话编号。"""
+    from . import value_report
+    from .sessions import Session
+    s = next((x for x in b.registry.sessions.values() if VALUE_THREAD in x.ext), None)
+    if s is None:
+        s = b.registry.add(Session(num=b.registry.reserve_num(), name="每周额度报告", cwd=str(Path.home()),
+                                   engine="codex", renamed=True, titled=True, worked=True, ext={VALUE_THREAD: {}}), make_current=False)
+    mark = s.ext[VALUE_THREAD]
+    if mark.get("posted") == last["start"]:
+        return s.num
+    day = lambda t: time.strftime("%-m月%-d日", time.localtime(t))
+    d = b.data_dir / "turns"
+    d.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    while (d / f"{s.num}-{int(now)}.json").exists():
+        now += 1
+    rec = {"id": f"{s.num}-{int(now)}", "label": s.label, "title": "做完了",
+           "request": f"（每周自动）{day(last['start'])}～{day(last['end'])} 的额度换来了什么", "cwd": s.cwd,
+           "started": now, "ended": now, "schedule_id": VALUE_THREAD, "model": "", "error": "",
+           "final_text": f"**{day(last['start'])}～{day(last['end'])}**：{value_report.summary_line(last)}\n\n{md}",
+           "timeline": [], "changed_files": [], "commands": [], "images": [], "files": [], "previews": [], "translated": ""}
+    (d / f"{rec['id']}.json").write_text(json.dumps(rec, ensure_ascii=False))
+    mark["posted"] = last["start"]
+    s.hidden, s.updated, s.last_title = False, now, "做完了"
+    b.registry.save()
+    return s.num
 
 
 async def attachment_loop(b: Bridge) -> None:

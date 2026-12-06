@@ -81,3 +81,5 @@ def test_quota_events(tmp_path):
         assert [g for g in got if g[0] == "claude"] == [("claude", "充足", "偏紧"), ("claude", "偏紧", "告急"),
                                                         ("claude", "告急", "撞线"), ("claude", "撞线", "充足")]
     asyncio.run(go())
+
+
