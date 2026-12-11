@@ -28,8 +28,16 @@ function qline(l, hot = 80) {
   return `<div class="qm ${h ? 'hot' : ''}"><div class="ql"><span>${esc(l.name)}${reset ? `<em>${esc(reset)} 重置</em>` : ''}</span><b>${l.pct == null ? '—' : l.pct + '%'}</b></div>
     <div class="qb"><i style="width:${Math.max(l.pct ? 2 : 0, Math.min(100, l.pct || 0))}%"></i></div>${pace?.warn ? `<div class="qr qp">${esc(pace.text)}</div>` : ''}</div>`;
 }
+const LIMIT_ORDER = ['5 小时', '本周', '本周 Fable'];
+const orderLimits = ls => [...ls].sort((a, b) => {
+  const ia = LIMIT_ORDER.indexOf(a.name), ib = LIMIT_ORDER.indexOf(b.name);
+  return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+});
 function quotaGroups() {
-  return [['Claude', limits], ...(limitsGpt.length && hasGpt ? [['Codex', limitsGpt]] : [])].filter(([, ls]) => ls.length);
+  return [
+    ...(limitsGpt.length ? [['Codex', orderLimits(limitsGpt)]] : []),
+    ...(limitsGemini.length ? [['Gemini', orderLimits(limitsGemini)]] : []),
+  ].filter(([, ls]) => ls.length);
 }
 function quotaReset(l, now = Date.now()) {
   const at = l.reset_at == null ? NaN : Number(l.reset_at) * 1000;
@@ -68,10 +76,14 @@ function openQuotaDetails() {
 }
 function renderQuota() {
   const q = $('#quota'), groups = quotaGroups(); q.hidden = !groups.length;
-  q.innerHTML = groups.length ? `<button class="quota-summary" aria-label="本周已用额度，点击查看详情"><span class="quota-caption">周已用</span>${groups.map(([who, ls]) => {
+  q.innerHTML = groups.length ? `<button class="quota-summary" aria-label="本周已用额度，点击查看详情">${groups.map(([who, ls]) => {
     const week = ls.find(l => l.name === '本周');
-    return `<span class="quota-week"><span>${who}</span><b class="${week?.pct > 90 ? 'critical' : week?.pct >= 80 || (week && quotaPace(week)) ? 'hot' : ''}">${week?.pct == null ? '—' : week.pct + '%'}</b></span>`;
-  }).join('')}${ICON.chev}</button>` : '';
+    const pct = week?.pct == null ? null : Math.max(0, Math.min(100, week.pct));
+    const eng = who.toLowerCase();
+    const cls = pct > 90 ? 'critical' : pct >= 80 || (week && quotaPace(week)) ? 'hot' : '';
+    const fill = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+    return `<span class="quota-row ${cls}" data-eng="${esc(eng)}"><span class="qn">${esc(who)}</span><span class="qbar"><i style="width:${fill}%"></i></span><b class="${cls}">${pct == null ? '—' : pct + '%'}</b></span>`;
+  }).join('')}</button>` : '';
   const button = q.querySelector('button'); if (button) button.onclick = openQuotaDetails;
   renderQuotaDetails();
 }
@@ -124,19 +136,23 @@ function bindRelayAlts(root, num, go = false) {
 // 右上角一个“上下文 N%”：点开看这个对话多长、额度，以及能做的事（接力、换模型接力、压缩）
 function renderUsage(u) {
   const el = $('#usageBox'); if (!el || !u) return;
-  const ctxWarn = u.context != null && u.context >= 70;
-  const ls = u.has_quota === false ? [] : u.mkey === 'gpt' ? limitsGpt : modelLimits(limits, u.mkey);
+  const warnAt = u.context_warn || 70;
+  const ctxWarn = u.context != null && u.context >= warnAt;
+  const ls = orderLimits(u.has_quota === false ? [] : u.mkey === 'gpt' ? limitsGpt : u.mkey === 'gemini' ? limitsGemini : modelLimits(limits, u.mkey));
   const hotL = ls.filter(l => l.pct >= 90).sort((a, b) => b.pct - a.pct)[0];
-  const label = hotL ? `${u.mkey === 'gpt' ? 'Codex ' : ''}${esc(hotL.name)} ${hotL.pct}%` : u.context != null ? `<span class="um">上下文 </span>${u.context}%` : '用量';
+  const prefix = u.mkey === 'gpt' ? 'Codex ' : u.mkey === 'gemini' ? 'Gemini ' : '';
+  const label = hotL ? `${prefix}${esc(hotL.name)} ${hotL.pct}%` : u.context != null ? `<span class="um">上下文 </span>${u.context}%` : '用量';
   const running = u.relay?.kind === 'running', canRelay = !u.busy && !running && usageRelay.num === sel;
+  const canPlainRelay = canRelay && !u.readonly;
   const relayBtn = running ? '<button class="pill" disabled><i class="spin"></i>写交接说明</button>'
-    : `<button class="pill" id="relayBtn" ${canRelay ? '' : 'disabled'} title="${u.busy ? '回答结束后才能接力' : '写交接说明，换到新对话接着做'}">接力到新对话</button>`;
-  const compactBtn = `<button class="pill" id="compactBtn" ${u.compacting || u.busy ? 'disabled' : ''}>${
+    : `<button class="pill" id="relayBtn" ${canPlainRelay ? '' : 'disabled'} title="${u.readonly ? '历史 Claude 对话请选择下方换模型接力' : u.busy ? '回答结束后才能接力' : '写交接说明，换到新对话接着做'}">接力到新对话</button>`;
+  const compactBtn = `<button class="pill" id="compactBtn" ${u.readonly || u.compacting || u.busy ? 'disabled' : ''}>${
     u.compacting === 'running' ? '<i class="spin"></i>压缩中' : u.compacting === 'queued' ? '已排队' : '压缩'}</button>`;
   const alts = canRelay && usageRelay.targets.length ? `<div class="ux">换模型接力${usageRelay.targets.map(a => relayAlt(a, a.label, 'lk')).join('')}</div>` : '';
-  const ctx = u.context != null ? qline({name: u.tokens ? `上下文 · 约 ${wan(u.tokens)} token` : '上下文', pct: u.context}, 70) : '';
-  el.innerHTML = `<button class="pill ${hotL || ctxWarn ? 'warn' : ''}" id="usagePill" title="上下文和额度">${label}</button>`
-    + (usageOpen ? `<div class="usage">${ctx}<div class="ua">${relayBtn}${compactBtn}</div>${alts}
+  const ctx = u.context != null ? qline({name: u.tokens ? `上下文 · 约 ${wan(u.tokens)} token` : '上下文', pct: u.context}, warnAt) : '';
+  const autoHint = u.auto_compact_tokens > 0 ? `<div class="uh">满 ${wan(u.auto_compact_tokens)} token 自动压缩</div>` : '';
+  el.innerHTML = `<button class="usage-num ${hotL || ctxWarn ? 'warn' : ''}" id="usagePill" title="上下文和额度">${label}</button>`
+    + (usageOpen ? `<div class="usage">${ctx}${autoHint}<div class="ua">${relayBtn}${compactBtn}</div>${alts}
       ${u.has_quota === false ? '<div class="uh">按量计费，不占订阅额度</div>' : ls.length ? `<div class="usep"></div>${ls.map(l => qline(l)).join('')}` : ''}</div>` : '');
   $('#usagePill').onclick = e => { e.stopPropagation(); usageOpen = !usageOpen; renderUsage(u); };
   if ($('#relayBtn')) $('#relayBtn').onclick = e => { e.stopPropagation(); usageOpen = false; startRelay(sel); };

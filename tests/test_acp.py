@@ -300,16 +300,16 @@ def test_conn_keeps_and_cancels_its_tasks(tmp_path, fake):
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("has_hydrogen, requested, effort, expected", [
-    (True, None, None, "gemini-4-hydrogen"),
+@pytest.mark.parametrize("has_neon, requested, effort, expected", [
+    (True, None, None, "gemini-4-neon"),
     (True, "fake-2", "medium", "fake-2"),
     (False, None, None, None),
 ])
-def test_pick_gemini_and_default_to_hydrogen(tmp_path, fake, monkeypatch, has_hydrogen, requested, effort, expected):
+def test_pick_gemini_and_default_to_neon(tmp_path, fake, monkeypatch, has_neon, requested, effort, expected):
     monkeypatch.setitem(acp.ENGINES["gemini"], "cmd", acp.ENGINES["fake"]["cmd"])
     monkeypatch.setattr(acp, "MODELS_SEEN", {})
-    if has_hydrogen:
-        monkeypatch.setenv("FAKE_ACP_HYDROGEN", "1")
+    if has_neon:
+        monkeypatch.setenv("FAKE_ACP_NEON", "1")
 
     async def go():
         b = _bridge(tmp_path)
@@ -320,13 +320,256 @@ def test_pick_gemini_and_default_to_hydrogen(tmp_path, fake, monkeypatch, has_hy
         if expected:
             assert not turn.is_error, turn.error
             assert turn.model == f"Gemini（{expected}）"
-            assert turn.effort == (effort or "high")
+            assert turn.effort == (effort or "medium")
             assert any(call["method"] == "session/set_config_option" and call["params"]["configId"] == "thinking"
                        and call["params"]["value"] == turn.effort for call in fake())
             assert any(call["method"] == "session/set_config_option" and call["params"]["value"] == expected for call in fake())
         else:
-            assert turn.is_error and "hydrogen" in turn.error
+            assert turn.is_error and "neon" in turn.error
             assert not session.acp_id
             assert not any(call["method"] == "session/prompt" for call in fake())
+
+    asyncio.run(go())
+
+
+def test_gemini_remember_filters_and_orders(monkeypatch):
+    monkeypatch.setattr(acp, "MODELS_SEEN", {})
+    acp.remember("gemini", {
+        "currentValue": "gemini-4-neon",
+        "options": [
+            {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+            {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
+            {"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"},
+            {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+            {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"},
+        ],
+    })
+    assert acp.MODELS_SEEN["gemini"] == {
+        "models": ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"],
+        "current": "gemini-4-neon",
+    }
+
+
+def test_parse_gemini_usage_json_and_text():
+    sample_json = json.dumps({
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.91, "reset_time": "2026-12-17T00:21:49Z"},
+                            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.75, "reset_time": "2026-12-10T05:21:49Z"},
+                        ],
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.1},
+                            {"id": "3p-5h", "window": "5h", "remaining_fraction": 0.2},
+                        ],
+                    },
+                ],
+            },
+        },
+    })
+    parsed = acp.parse_gemini_usage(sample_json)
+    assert list(parsed) == ["five_hour", "seven_day"]
+    assert parsed["seven_day"][0] == pytest.approx(0.09)
+    assert parsed["five_hour"][0] == pytest.approx(0.25)
+    assert parsed["seven_day"][1] and "月" in parsed["seven_day"][1] and ":" in parsed["seven_day"][1]
+    assert parsed["five_hour"][1] and "月" in parsed["five_hour"][1] and ":" in parsed["five_hour"][1]
+
+    sample_text = (
+        "Quota:\n"
+        "Gemini Models          Weekly Limit Remaining     96%   2026-12-17 08:21 CST\n"
+        "Gemini Models          Five Hour Limit Remaining  89%   2026-12-10 13:21 CST\n"
+        "Claude and GPT models  Weekly Limit Remaining     50%   \n"
+    )
+    parsed_text = acp.parse_gemini_usage(sample_text)
+    assert list(parsed_text) == ["five_hour", "seven_day"]
+    assert parsed_text == {
+        "seven_day": (pytest.approx(0.04), "12月17日 08:21"),
+        "five_hour": (pytest.approx(0.11), "12月10日 13:21"),
+    }
+    assert acp.parse_gemini_usage("") == {}
+
+
+def test_gemini_engine_quota_hooks(tmp_path):
+    from anzhuo import engines
+
+    gem = engines.get("gemini")
+    kimi = engines.get("kimi")
+    assert gem.has_quota is True
+    assert kimi.has_quota is False
+    called = []
+
+    class FakeRunner:
+        limits_gemini = {"seven_day": (0.12, "12月17日 08:21")}
+
+        async def refresh_gemini_usage(self, force: bool = False):
+            called.append(force)
+
+    r = FakeRunner()
+    assert gem.limits(r) == {"seven_day": (0.12, "12月17日 08:21")}
+    assert kimi.limits(r) == {}
+    asyncio.run(gem.refresh_quota(r, force=True))
+    assert called == [True]
+
+
+def test_acp_recovers_after_permission_denied_empty_end(tmp_path, monkeypatch):
+    """审核员拦下命令导致 ACP 提前空结束时，远窗应自动把拦截原因喂回让它继续或总结，不再出现空回复。"""
+    from anzhuo.engines.acp import AcpEngine
+
+    prompts_seen: list[str] = []
+    mode = {"always_silent": False}
+
+    class FakeConn:
+        def __init__(self, engine, cwd, on_update, on_permission=None, add_dirs=None):
+            self.on_update = on_update
+            self.on_permission = on_permission
+            self.halted = False
+            self.steers = []
+            self.accepting_steer = False
+
+        async def start(self):
+            pass
+
+        def supports_http_mcp(self):
+            return False
+
+        def supports_system_prompt(self):
+            return True
+
+        async def open_session(self, sid, system_prompt="", mcp_servers=None):
+            return "sid-recover"
+
+        def option(self, name):
+            return None
+
+        async def set_option(self, oid, val):
+            return True
+
+        async def prompt(self, text, images):
+            prompts_seen.append(text)
+            if len(prompts_seen) == 1 or mode["always_silent"]:
+                self.on_update({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "title": "跑命令"})
+                res = await self.on_permission({
+                    "toolCall": {"toolCallId": "c1", "kind": "execute", "title": "跑命令"},
+                    "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}],
+                })
+                assert res == "deny"
+                return "end_turn"
+            self.on_update({"sessionUpdate": "agent_message_chunk", "content": {"text": "已跳过高风险清理，其余配置已完成。"}})
+            return "end_turn"
+
+        async def close(self):
+            pass
+
+    async def fake_decide(self, s, turn, what, cmd):
+        turn.reviews.append({"allow": False, "what": what, "why": "删除账户凭据与任务无关", "cmd": cmd})
+        return False
+
+    monkeypatch.setattr(acp, "AcpConn", FakeConn)
+    monkeypatch.setattr(Runner, "decide", fake_decide)
+
+    async def go():
+        import time
+        from anzhuo import engines
+        from anzhuo.report import Turn
+        b = _bridge(tmp_path)
+        s = Session(num=1, name="t", cwd=str(tmp_path), engine="gemini")
+        b.registry.add(s)
+        eng = engines.get("gemini")
+
+        # 场景 1：第 1 次被拦提前空结束 -> 自动续接，第 2 次正常给出总结
+        t1 = Turn(started=time.time(), request="清理配置")
+        await eng.run(b.runner, s, Job(text="清理配置", via="web"), t1)
+        assert len(prompts_seen) == 2
+        assert "删除账户凭据与任务无关" in prompts_seen[1]
+        assert t1.final_text == "已跳过高风险清理，其余配置已完成。"
+        assert not t1.interrupted and not t1.is_error
+
+        # 场景 2：连续被拦且始终没吐出正文 -> 最多恢复 2 次后兜底说明，不返回空
+        prompts_seen.clear()
+        mode["always_silent"] = True
+        t2 = Turn(started=time.time(), request="再试一次")
+        await eng.run(b.runner, s, Job(text="再试一次", via="web"), t2)
+        assert len(prompts_seen) == 3
+        assert "删除账户凭据与任务无关" in t2.final_text
+        assert "提前结束" in t2.final_text
+
+    asyncio.run(go())
+
+
+def test_acp_turbo_mode_skips_permissions_and_reviewer(tmp_path, monkeypatch):
+    """开启 turbo_mode 时，Gemini 启动参数带 --dangerously-skip-permissions 且权限回调直接放行，不走审核员或弹窗。"""
+    from anzhuo.engines.acp import AcpEngine
+
+    assert acp.command("gemini", turbo=True)[-1] == "--dangerously-skip-permissions"
+    assert "--dangerously-skip-permissions" not in (acp.command("gemini", turbo=False) or [])
+
+    seen = {"turbo": None, "decide": 0}
+
+    class FakeConn:
+        def __init__(self, engine, cwd, on_update, on_permission=None, add_dirs=None, *, turbo=False):
+            seen["turbo"] = turbo
+            self.on_update = on_update
+            self.on_permission = on_permission
+            self.halted = False
+            self.steers = []
+            self.accepting_steer = False
+
+        async def start(self):
+            pass
+
+        def supports_http_mcp(self):
+            return False
+
+        def supports_system_prompt(self):
+            return True
+
+        async def open_session(self, sid, system_prompt="", mcp_servers=None):
+            return "sid-turbo"
+
+        def option(self, name):
+            return None
+
+        async def set_option(self, oid, val):
+            return True
+
+        async def prompt(self, text, images):
+            res = await self.on_permission({
+                "toolCall": {"toolCallId": "c1", "kind": "execute", "title": "跑命令"},
+                "options": [{"optionId": "allow_always", "kind": "allow_always"}, {"optionId": "deny", "kind": "reject_once"}],
+            })
+            assert res == "allow_always"
+            self.on_update({"sessionUpdate": "agent_message_chunk", "content": {"text": "已直接执行。"}})
+            return "end_turn"
+
+        async def close(self):
+            pass
+
+    async def fail_decide(*args, **kwargs):
+        seen["decide"] += 1
+        return False
+
+    monkeypatch.setattr(acp, "AcpConn", FakeConn)
+    monkeypatch.setattr(Runner, "decide", fail_decide)
+
+    async def go():
+        import time
+        from anzhuo import engines
+        from anzhuo.report import Turn
+        b = _bridge(tmp_path)
+        b.cfg.turbo_mode = True
+        s = Session(num=1, name="t", cwd=str(tmp_path), engine="gemini")
+        b.registry.add(s)
+        t = Turn(started=time.time(), request="跑脚本")
+        await engines.get("gemini").run(b.runner, s, Job(text="跑脚本", via="web"), t)
+        assert seen == {"turbo": True, "decide": 0}
+        assert t.final_text == "已直接执行。"
 
     asyncio.run(go())

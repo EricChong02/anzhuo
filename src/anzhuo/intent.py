@@ -88,11 +88,16 @@ KIND_CN = {"design": "设计与前端", "work": "工作与文档", "dev": "开�
 
 
 def said_engine_model(engine: str, text: str) -> str | None:
-    """话里点了别家的型号：“用 gpt sol”“codex 用 terra”→ Codex 能用的同名型号里最新的那个。"""
+    """话里点了别家的型号：“用 gpt sol”“用 gemini neon”→ 该家对应的型号。"""
     models, _ = engines.get(engine).models()
     if engine == engines.CODEX.name:
         m = re.search(r"(?:gpt|codex)\S{0,3}\s*(?:用\s*)?(sol|terra|astra)", text, re.I)
         return next((x for x in models if m and m.group(1).lower() in x.lower()), None)
+    if engine == "gemini":
+        m = re.search(r"gemini\S{0,4}\s*(?:用\s*)?(hydrogen|neon|carbon)", text, re.I)
+        if m:
+            cand = f"gemini-4-{m.group(1).lower()}"
+            return next((x for x in models if m.group(1).lower() in x.lower()), cand)
     if engine == "deepseek":
         return engines.CODEX.DEFAULT_MODEL
     return None

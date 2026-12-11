@@ -237,8 +237,8 @@ def test_guard_hook_waits_for_answer():
     """碰到危险命令就停下等你：允许放行、不允许拒绝；普通命令直接过。"""
     import asyncio
     import time
+    from anzhuo.engines import policy
     from anzhuo.report import Turn
-    from anzhuo.engines import CLAUDE
     from anzhuo.sessions import Runner, Session
     asked = []
 
@@ -250,16 +250,15 @@ def test_guard_hook_waits_for_answer():
         r.auto_review = False   # 关掉审核员：照旧等你点
         s, turn = Session(num=3, name="x", cwd="/tmp"), Turn(started=time.time())
         r.turns[3] = turn
-        hook = CLAUDE.guard(r, s, turn)
-        assert await hook({"tool_input": {"command": "ls"}}, "t0", None) == {}
-        task = asyncio.create_task(hook({"tool_input": {"command": "git push"}}, "t1", None))
+        assert await policy.approve(r, s, turn, policy.EXECUTE, "ls") is None
+        task = asyncio.create_task(policy.approve(r, s, turn, policy.EXECUTE, "git push"))
         await asyncio.sleep(0.05)
         assert asked and turn.confirm and r.answer_confirm(3, True)
-        assert (await task)["hookSpecificOutput"]["permissionDecision"] == "allow" and turn.confirm is None
-        task = asyncio.create_task(hook({"tool_input": {"command": "rm -rf ~/x"}}, "t2", None))
+        assert await task is True and turn.confirm is None
+        task = asyncio.create_task(policy.approve(r, s, turn, policy.EXECUTE, "rm -rf ~/x"))
         await asyncio.sleep(0.05)
         r.answer_confirm(3, False)
-        assert (await task)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert await task is False
         assert not r.answer_confirm(3, True)   # 没有在等的就不算
 
     asyncio.run(go())
@@ -270,7 +269,7 @@ def test_reviewer_decides(monkeypatch):
     import asyncio
     import time
     from anzhuo import reviewer
-    from anzhuo.engines import CLAUDE
+    from anzhuo.engines import policy
     from anzhuo.report import Turn, build
     from anzhuo.sessions import Runner, Session
     answers = iter([(True, "任务要求推送"), (False, "删用户资料"), None])
@@ -288,16 +287,14 @@ def test_reviewer_decides(monkeypatch):
         r.auto_review = True   # 审核员默认关，这里测开着的情形
         s, turn = Session(num=3, name="x", cwd="/tmp"), Turn(started=time.time(), request="改完推上去")
         r.turns[3] = turn
-        hook = CLAUDE.guard(r, s, turn)
-        first = await hook({"tool_input": {"command": "git " + "pu" + "sh"}}, "t1", None)
-        assert first["hookSpecificOutput"]["permissionDecision"] == "allow"
-        out = (await hook({"tool_input": {"command": "rm -rf ~/Documents/x"}}, "t2", None))["hookSpecificOutput"]
-        assert out["permissionDecision"] == "deny" and "删用户资料" in out["permissionDecisionReason"]
+        assert await policy.approve(r, s, turn, policy.EXECUTE, "git " + "pu" + "sh") is True
+        assert await policy.approve(r, s, turn, policy.EXECUTE, "rm -rf ~/Documents/x") is False
+        assert "删用户资料" in turn.reviews[-1]["why"]
         assert not asked
-        task = asyncio.create_task(hook({"tool_input": {"command": "sudo ls"}}, "t3", None))
+        task = asyncio.create_task(policy.approve(r, s, turn, policy.EXECUTE, "sudo ls"))
         await asyncio.sleep(0.05)
         assert asked and r.answer_confirm(3, True)   # 审核员出错：退回来问你
-        await task
+        assert await task is True
         turn.ended = time.time()
         _, md = build("#3 x", turn, "/tmp")
         assert "审核员替你判断" in md and "放行 推送代码" in md and "拦下" in md
@@ -465,20 +462,6 @@ def test_tidy_scratch_and_purge(tmp_path):
     assert len(reg.sessions) == 2   # 删除的对话不从名单去掉（对话内容不删）
 
 
-def test_track_agent_lifecycle():
-    import time
-    from claude_agent_sdk.types import TaskNotificationMessage, TaskProgressMessage, TaskStartedMessage
-    from anzhuo.report import Turn
-    from anzhuo.engines.claude import running_agents, sub_name, track_agent
-    t = Turn(started=time.time())
-    track_agent(t, TaskStartedMessage(subtype="task_started", data={}, task_id="a1", description="查课程目录", uuid="u", session_id="s", tool_use_id="tu1"))
-    assert len(running_agents(t)) == 1 and sub_name(t, "tu1") == "查课程目录" and sub_name(t, None) == ""
-    track_agent(t, TaskProgressMessage(subtype="task_progress", data={}, task_id="a1", description="", usage={}, uuid="u", session_id="s", last_tool_name="Bash"))
-    assert t.agents["a1"]["last"] == "跑命令"
-    track_agent(t, TaskNotificationMessage(subtype="task_notification", data={}, task_id="a1", status="completed", output_file="", summary="", uuid="u", session_id="s"))
-    assert not running_agents(t) and t.agents["a1"]["status"] == "done"
-
-
 def test_awaiting_kind_and_limit():
     """等你的轻重：要你定 / 列方案 / 批准编辑 / 直接问 = decide；做完顺口问“要不要我…” = suggest。撞额度能读出几点恢复。"""
     import time
@@ -504,11 +487,11 @@ def test_title_valid():
     assert not valid("Here's a tit") and not valid("对话名字") and not valid("好") and valid("大数据第二节磨课")
 
 
-def test_queue_merges_and_waits_for_client(monkeypatch):
-    """还没开工时连着说的几句并成一件；刚开工、Claude 还没连上时说的话等连上就插进这一轮。"""
+def test_queue_merges_and_steers_live_client():
+    """还没开工时连着说的几句并成一件；连接开着时说的话直接插进这一轮，没连上时排队。"""
     import asyncio
     import time
-    from anzhuo.engines import CLAUDE
+    from types import SimpleNamespace
     from anzhuo.report import Turn
     from anzhuo.sessions import Job, Runner, Session
 
@@ -523,17 +506,18 @@ def test_queue_merges_and_waits_for_client(monkeypatch):
         q = r.queued(3)
         assert len(q) == 1 and q[0].parts == ["改封面", "标题也大一点"] and q[0].text == "改封面\n\n标题也大一点"
         assert r.unqueue_last(3).text.startswith("改封面") and not r.queued(3)
-        # 刚开工、还没连上
+        # 刚开工、还没连上：先排队
         r.turns[3], r.live = Turn(started=time.time(), request="改封面"), {}
+        assert r.submit(s, Job(text="先排着")) == 1
+        assert r.unqueue_last(3).text == "先排着"
+        # 连接已建立：直接插话
         injected = []
 
-        async def fake_inject(runner, s_, client, job):
-            injected.append(job.text)
-        monkeypatch.setattr(CLAUDE, "_inject", fake_inject)
+        async def fake_steer(text, images):
+            injected.append(text)
+        r.live[3] = SimpleNamespace(steer=fake_steer)
         assert r.submit(s, Job(text="顺便看下第二屏")) == -1
-        await asyncio.sleep(0.1)
-        r.live[3] = object()
-        await asyncio.sleep(0.7)
+        await asyncio.gather(*r.tasks)
         assert injected == ["顺便看下第二屏"] and r.turns[3].injected == 1
 
     asyncio.run(go())

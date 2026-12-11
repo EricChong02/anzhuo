@@ -9,7 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from claude_agent_sdk import list_sessions
+def list_sessions(*_args, **_kwargs) -> list:
+    return []
 
 from . import engines, folders, report
 from .commands import HELP, Cmd, parse

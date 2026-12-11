@@ -1,8 +1,11 @@
 document.addEventListener('click', e => {
   const b = e.target.closest('.cpy'); if (!b) return;
   e.preventDefault(); e.stopPropagation();
-  const pre = b.closest('.cw, details.code').querySelector('pre');
-  copyBtn(b, pre.textContent);
+  const box = b.closest('.cw, details.code, blockquote'); if (!box) return;
+  const pre = box.querySelector('pre');
+  if (pre) return copyBtn(b, pre.textContent);
+  const bd = box.querySelector('.bq-bd') || box;
+  copyBtn(b, ((bd.innerText ?? bd.textContent) || '').trim());
 }, true);
 function copyBtn(b, text) {
   navigator.clipboard.writeText(text).then(() => {
@@ -80,10 +83,19 @@ async function loadThread() {
     if (key !== lastKey && reading) { retry(); return; }
     if (key !== lastKey) {
       if (!hit) cacheThread(d);
-      renderThread(d);
-      lastKey = key;
-      // 服务端已在读取完成回复时标记已读，让新完成及时归回原任务分类。
-      if (!d.live && sessions.some(s => s.num === d.num && s.unread)) loadSessions();
+      const apply = () => {
+        if (!current()) return;
+        renderThread(d);
+        lastKey = key;
+        // 服务端已在读取完成回复时标记已读，让新完成及时归回原任务分类。
+        if (!d.live && sessions.some(s => s.num === d.num && s.unread)) loadSessions();
+      };
+      // 如果已有缓存内容展示中且正在滑入，等滑入落定再更新 DOM，避免动画中途卡顿
+      if (typeof navAnimating !== 'undefined' && navAnimating && $('#col')?.querySelector('[data-message]')) {
+        threadDeferred = apply;
+      } else {
+        apply();
+      }
     }
   } catch (e) { if (e.message !== 'login') { console.warn(e); retry(); } }
 }

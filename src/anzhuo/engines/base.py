@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from urllib.parse import unquote, urlsplit
 
 from ..folders import blocked, display
@@ -14,8 +15,24 @@ if TYPE_CHECKING:
     from ..report import Turn
     from ..sessions import Job, Runner, Session
 
-COMPACT = "/compact"  # Claude Code 的压缩上下文指令，作为一句话发给对话即可（Codex 换成它自己的压缩）
+COMPACT = "/compact"  # 压缩上下文指令（Codex 换成它自己的压缩）
 CONFIRM_WAIT = 20 * 60  # 等你确认危险操作最多多久，过了当你不同意
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """本地工具定义：给 Codex dynamicTools 等复用，不依赖 claude-agent-sdk。"""
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+def tool(name: str, description: str, input_schema: dict[str, Any]):
+    """轻量 @tool 装饰器，替代原 claude_agent_sdk.tool。"""
+    def wrap(fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]) -> ToolSpec:
+        return ToolSpec(name=name, description=description, input_schema=input_schema, handler=fn)
+    return wrap
 
 
 class FolderBlocked(Exception):
@@ -101,9 +118,11 @@ CODEX_RULES = ("需要用户在几个方案里选时，第一行写“要你定�
                "要把截图或文件（PDF、表格等）交给用户看，在回复最后单独一行写“交给你：”加文件的绝对路径（多个用顿号隔开）；"
                "用户在手机上看，点不开本机路径，不要只写成 Markdown 下载链接。")
 
+GEMINI_READABLE_RULES = ""
+
 
 def codex_instructions(language: str = "简体中文", extra: str = "") -> str:
-    lang = f"回复一律用{language}；专有名词、代码、命令、路径保持原样。" if language else ""
+    lang = f"回复一律用{language}，工作进度步骤标题也用{language}；专有名词、代码、命令、路径保持原样。" if language else ""
     return (lang + CODEX_RULES + (" " + extra.strip() if extra.strip() else "")).strip()
 
 
@@ -111,6 +130,7 @@ IMG_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 # 回复里写成下载链接的本机文件，这几类当作要交给你的（源码、说明文档之类的链接只是出处，不发）
 GIVE_EXT = IMG_EXT + (".zip", ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".pptx", ".ppt", ".mp4", ".mov", ".mp3", ".7z", ".tar", ".gz")
 LINK = re.compile(r"\[([^\]]+)\]\((file://[^\n)]+|/[^)\s]+|~/[^)\s]+|[A-Za-z]:[\\/][^)\s]+)\)", re.I)
+HANDOFF_LINE = re.compile(r"^\s*交给你[:：]\s*(.*)$")
 
 
 def _local_path(raw: str) -> str:
@@ -124,6 +144,44 @@ def _local_path(raw: str) -> str:
             path = path[1:]
         return path
     return raw
+
+
+def strip_handoff(text: str) -> str:
+    """去掉给远窗解析用的“交给你：本机路径”指令行，避免本机绝对路径暴露在聊天正文或流式输出里。"""
+    if not text or "交给你" not in text:
+        return text
+    lines = [line for line in text.splitlines() if not HANDOFF_LINE.match(line)]
+    return "\n".join(lines).strip()
+
+
+def _normalize_reply(text: str) -> str:
+    cleaned = strip_handoff(text)
+    def _plain_give_link(m: re.Match[str]) -> str:
+        local = _local_path(m.group(2))
+        if local and Path(local).suffix.lower() in GIVE_EXT:
+            return f"**{m.group(1)}**"
+        return m.group(0)
+    return LINK.sub(_plain_give_link, cleaned).strip()
+
+
+def same_reply(a: str, b: str) -> bool:
+    """判断两段回复在剥离“交给你：”指令行及本机文件下载链接后是否为同一条回复。"""
+    a_s, b_s = (a or "").strip(), (b or "").strip()
+    if not a_s or not b_s:
+        return a_s == b_s
+    return a_s == b_s or _normalize_reply(a_s) == _normalize_reply(b_s)
+
+
+def sync_timeline_handoff(timeline: list[dict], raw_final: str, cleaned_final: str) -> None:
+    """handoff 清洗 final_text 后，同步清理 timeline 里对应的最后一条主回复，避免存档与过程页残留本机路径。"""
+    if not raw_final:
+        return
+    for entry in reversed(timeline):
+        if entry.get("kind") == "say" and not entry.get("sub") and not entry.get("filler"):
+            if same_reply(entry.get("text", ""), raw_final):
+                entry["text"] = cleaned_final
+                entry.setdefault("phase", "final_answer")
+            break
 
 
 def handoff(text: str, cwd: str) -> tuple[str, list[str], list[str]]:
@@ -152,7 +210,7 @@ def handoff(text: str, cwd: str) -> tuple[str, list[str], list[str]]:
 
     keep = []
     for line in text.splitlines():
-        m = re.match(r"^\s*交给你[:：]\s*(.+)$", line)
+        m = HANDOFF_LINE.match(line)
         if m:
             for raw in re.split(r"[,，、;；\s]+", m.group(1)):
                 if raw:

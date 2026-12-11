@@ -134,21 +134,59 @@ def load_turns(turns_dir: Path, start: float, end: float) -> list[dict]:
     return out
 
 
+def _engine_key(r: dict, sessions: dict | None = None) -> str:
+    model = str(r.get("model") or "").lower()
+    if "gemini" in model:
+        return "gemini"
+    if "gpt" in model or "codex" in model or "sol" in model or "astra" in model:
+        return "gpt"
+    if "claude" in model or "opus" in model or "sonnet" in model or "haiku" in model or "fable" in model:
+        return "claude"
+    if sessions and (s := sessions.get(r.get("num"))):
+        eng = getattr(s, "engine", "") or ""
+        if eng == "gemini":
+            return "gemini"
+        if eng in ("codex", "gpt"):
+            return "gpt"
+        if eng == "claude":
+            return "claude"
+    return "gpt"
+
+
+def _load_engine_snaps(data_dir: Path) -> dict[str, list]:
+    try:
+        raw = json.loads((data_dir / "engine_snaps.json").read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def week_report(turns: list[dict], labels: dict[str, str], costs: dict[str, float], groups: dict[int, int],
-                names: dict[int, str], rate: float | None, used_pct: float | None, start: float, end: float) -> dict:
-    """一周的数。costs：轮次 id → 标价美元；groups：对话 → 接力链的头；rate：1 美元 ≈ 周额度百分之几。"""
+                names: dict[int, str], rate: float | None, used_pct: float | None, start: float, end: float,
+                sessions: dict | None = None, engine_used: dict[str, float | None] | None = None) -> dict:
+    """一周的数。costs：轮次 id → 标价美元；groups：对话 → 接力链的头；rate：1 美元 ≈ 周额度百分之几；
+    同时按 GPT / Gemini 双引擎汇总轮次、事项、返工率与周额度峰值。"""
     pct = (lambda d: round(d * rate, 1)) if rate else (lambda d: None)
     total = sum(costs.get(r["id"], 0.0) for r in turns)
     rework, tasks = set(), {}
+    eng_said = {"gpt": 0, "gemini": 0}
+    eng_rework = {"gpt": 0, "gemini": 0}
+    eng_tasks: dict[str, set[int]] = {"gpt": set(), "gemini": set()}
     for r in sorted(turns, key=lambda r: r["t"]):
         k = labels.get(r["id"], "未判")
         if k == "返工":
             rework.add(r["id"])
         if k not in ("系统",):
             g = groups.get(r["num"], r["num"])
-            t = tasks.setdefault(g, {"name": names.get(g) or names.get(r["num"]) or f"#{g}", "turns": 0, "rework": 0, "cost": 0.0})
+            ek = _engine_key(r, sessions)
+            t = tasks.setdefault(g, {"name": names.get(g) or names.get(r["num"]) or f"#{g}", "turns": 0, "rework": 0, "cost": 0.0, "_engs": set()})
             t["turns"] += 1
             t["rework"] += r["id"] in rework
+            t["_engs"].add(ek)
+            if ek in eng_said:
+                eng_said[ek] += 1
+                eng_rework[ek] += int(r["id"] in rework)
+                eng_tasks[ek].add(g)
     for r in turns:   # 接力、回报这些系统轮次的花费也算进它那件事
         if (g := groups.get(r["num"], r["num"])) in tasks:
             tasks[g]["cost"] += costs.get(r["id"], 0.0)
@@ -161,9 +199,32 @@ def week_report(turns: list[dict], labels: dict[str, str], costs: dict[str, floa
     relay = [r for r in turns if (r.get("said") or "").startswith(RELAY_HEAD)]
     cost_of = lambda rs: sum(costs.get(r["id"], 0.0) for r in rs)
     per_task = [t["cost"] for t in tasks.values()]
-    top = sorted(tasks.values(), key=lambda t: -t["cost"])[:5]
+    sort_key = (lambda t: (-t["cost"], -t["turns"])) if total > 0 else (lambda t: (-t["turns"], -t["rework"]))
+    top = sorted(tasks.values(), key=sort_key)[:5]
     share = lambda rs: round(100 * cost_of(rs) / total) if total else 0
     rw = [r for r in turns if r["id"] in rework]
+
+    def _eng_label(engs: set[str]) -> str:
+        dual = [x for x in ("gpt", "gemini") if x in engs]
+        if len(dual) == 2:
+            return "双引擎"
+        if dual == ["gemini"]:
+            return "Gemini"
+        if dual == ["gpt"]:
+            return "GPT"
+        return "Claude" if "claude" in engs else ""
+
+    eu = engine_used or {}
+    eng_summary = {
+        k: {
+            "said": eng_said[k],
+            "tasks": len(eng_tasks[k]),
+            "rework": eng_rework[k],
+            "rework_rate": round(100 * eng_rework[k] / eng_said[k]) if eng_said[k] else 0,
+            "used_pct": eu.get(k),
+        }
+        for k in ("gpt", "gemini")
+    }
     return {
         "start": start, "end": end, "used_pct": used_pct, "cost": round(total, 1), "rate": rate,
         "said": len(said), "tasks": len(tasks),
@@ -173,7 +234,8 @@ def week_report(turns: list[dict], labels: dict[str, str], costs: dict[str, floa
         "wasted": len(wasted), "wasted_share": share(wasted), "stopped": len(stopped), "stopped_share": share(stopped), "relay": len(relay), "relay_share": share(relay),
         "feedback": sum((r.get("said") or "").startswith("（试课反馈）") for r in turns),
         "unjudged": sum(labels.get(r["id"]) == "未判" for r in turns),
-        "top": [{**t, "cost": round(t["cost"], 1), "pct": pct(t["cost"])} for t in top],
+        "engines": eng_summary,
+        "top": [{**{kk: vv for kk, vv in t.items() if kk != "_engs"}, "engine": _eng_label(t["_engs"]), "cost": round(t["cost"], 1), "pct": pct(t["cost"])} for t in top],
     }
 
 
@@ -236,13 +298,20 @@ def build(data_dir: Path, sessions: dict, snaps: list, spend=None, ask=None, now
     rate = usage.rate(rows, now - 4 * usage.WEEK, spend)
     groups = usage.relay_groups(sessions)
     names = {k: s.name for k, s in sessions.items()}
+    es = _load_engine_snaps(data_dir)
+    anchor_snaps = snaps or es.get("gpt") or es.get("gemini") or []
     out = []
-    for start, end in weeks(snaps, now)[-n:]:
+    for start, end in weeks(anchor_snaps, now)[-n:]:
         turns = load_turns(data_dir / "turns", start, end)
         mark_repeats(turns)
         labels = classify(turns, data_dir / "value_labels.json", ask)
         used = max((p for t, p in snaps if start <= t < end), default=None)
-        out.append(week_report(turns, labels, turn_costs(turns, sessions), groups, names, rate, used, start, end))
+        engine_used = {
+            k: max((p for t, p in es.get(k, []) if start <= t < end), default=None)
+            for k in ("gpt", "gemini")
+        }
+        out.append(week_report(turns, labels, turn_costs(turns, sessions), groups, names, rate, used, start, end,
+                               sessions=sessions, engine_used=engine_used))
     return out
 
 
@@ -259,22 +328,59 @@ def markdown(reps: list[dict], now: float | None = None) -> str:
     f = lambda v, unit="%": "—" if v is None else f"{v}{unit}"
     live = lambda r: now - r["end"] < 3600
     cols = [f"{day(r['start'])}～{'现在' if live(r) else day(r['end'])}" for r in reps]
-    rows = [("周额度用到", [f(r["used_pct"]) for r in reps]),
-            ("你说的话（轮）", [str(r["said"]) for r in reps]),
-            ("干的事（对话）", [str(r["tasks"]) for r in reps]),
-            ("平均每件花的周额度", [f(r["per_task_mean"]) for r in reps]),
-            ("返工（轮 · 占你说的话）", [f"{r['rework']} · {r['rework_rate']}%" for r in reps]),
-            ("返工花掉的", [f"{r['rework_share']}%" for r in reps]),
-            ("出错（轮 · 花掉的）", [f"{r['wasted']} · {r['wasted_share']}%" for r in reps]),
-            ("你中途叫停（轮 · 花掉的，不算白干）", [f"{r['stopped']} · {r['stopped_share']}%" if "stopped" in r else "—" for r in reps]),
-            ("接力写交接（轮 · 花掉的）", [f"{r['relay']} · {r['relay_share']}%" for r in reps])]
+    has_legacy = any(r.get("used_pct") is not None or (r.get("cost") or 0) > 0 for r in reps)
+    has_dual = any(
+        isinstance(r.get("engines"), dict) and any(
+            (r["engines"].get(k) or {}).get("said") or (r["engines"].get(k) or {}).get("used_pct") is not None
+            for k in ("gpt", "gemini")
+        )
+        for r in reps
+    )
+    rows = []
+    if has_legacy or not has_dual:
+        rows.append(("周额度用到", [f(r["used_pct"]) for r in reps]))
+    if has_dual:
+        def _eng_cell(r: dict, key: str) -> str:
+            e = (r.get("engines") or {}).get(key) or {}
+            parts = [f"{e.get('said', 0)} 轮"]
+            if e.get("said"):
+                parts.append(f"返工 {e.get('rework_rate', 0)}%")
+            if e.get("used_pct") is not None:
+                parts.append(f"周额度 {e['used_pct']}%")
+            return " · ".join(parts)
+        rows.append(("GPT（轮 · 返工 · 周额度）", [_eng_cell(r, "gpt") for r in reps]))
+        rows.append(("Gemini（轮 · 返工 · 周额度）", [_eng_cell(r, "gemini") for r in reps]))
+    rows += [
+        ("你说的话（轮）", [str(r["said"]) for r in reps]),
+        ("干的事（对话）", [str(r["tasks"]) for r in reps]),
+    ]
+    if has_legacy or not has_dual:
+        rows.append(("平均每件花的周额度", [f(r["per_task_mean"]) for r in reps]))
+    rows += [
+        ("返工（轮 · 占你说的话）", [f"{r['rework']} · {r['rework_rate']}%" for r in reps]),
+    ]
+    if has_legacy or not has_dual:
+        rows.append(("返工花掉的", [f"{r['rework_share']}%" for r in reps]))
+    rows += [
+        ("出错（轮 · 花掉的）" if (has_legacy or not has_dual) else "出错（轮）",
+         [f"{r['wasted']} · {r['wasted_share']}%" if (has_legacy or not has_dual) else str(r["wasted"]) for r in reps]),
+        ("你中途叫停（轮 · 花掉的，不算白干）" if (has_legacy or not has_dual) else "你中途叫停（轮，不算白干）",
+         [(f"{r['stopped']} · {r['stopped_share']}%" if (has_legacy or not has_dual) else str(r["stopped"])) if "stopped" in r else "—" for r in reps]),
+        ("接力写交接（轮 · 花掉的）" if (has_legacy or not has_dual) else "接力写交接（轮）",
+         [f"{r['relay']} · {r['relay_share']}%" if (has_legacy or not has_dual) else str(r["relay"]) for r in reps]),
+    ]
     out = ["| | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
     out += [f"| {k} | " + " | ".join(v) + " |" for k, v in rows]
     done = [(c, r) for c, r in zip(cols, reps) if not live(r)]
     if done and done[-1][1]["top"]:
         c, r = done[-1]
         out += ["", f"{c} 最费的 5 件事："]
-        out += [f"- {t['name']}：{f(t['pct'])} 周额度，{t['turns']} 轮，返工 {t['rework']} 轮" for t in r["top"]]
+        for t in r["top"]:
+            if t.get("pct") is not None and (t.get("cost") or 0) > 0:
+                out.append(f"- {t['name']}：{f(t['pct'])} 周额度，{t['turns']} 轮，返工 {t['rework']} 轮")
+            else:
+                tag = f"{t['engine']} · " if t.get("engine") else ""
+                out.append(f"- {t['name']}：{tag}{t['turns']} 轮，返工 {t['rework']} 轮")
     if any(r["unjudged"] for r in reps):
         out += ["", "未判：" + "、".join(f"{c} {r['unjudged']} 条" for c, r in zip(cols, reps) if r["unjudged"]) + "（不算返工）"]
     return "\n".join(out)
@@ -283,8 +389,14 @@ def markdown(reps: list[dict], now: float | None = None) -> str:
 def summary_line(r: dict) -> str:
     """推送通知用的一句话。"""
     f = lambda v: "—" if v is None else f"{v}%"
-    return (f"周额度用到 {f(r['used_pct'])}，干了 {r['tasks']} 件事，平均每件 {f(r['per_task_mean'])}；"
-            f"返工 {r['rework_rate']}%（花掉 {r['rework_share']}%）")
+    if r.get("used_pct") is not None or not isinstance(r.get("engines"), dict):
+        return (f"周额度用到 {f(r.get('used_pct'))}，干了 {r['tasks']} 件事，平均每件 {f(r.get('per_task_mean'))}；"
+                f"返工 {r['rework_rate']}%（花掉 {r['rework_share']}%）")
+    g = r["engines"].get("gpt") or {}
+    m = r["engines"].get("gemini") or {}
+    parts = [f"GPT {g.get('said', 0)} 轮" + (f"（周额度 {g['used_pct']}%）" if g.get("used_pct") is not None else ""),
+             f"Gemini {m.get('said', 0)} 轮" + (f"（周额度 {m['used_pct']}%）" if m.get("used_pct") is not None else "")]
+    return f"干了 {r['tasks']} 件事（{' / '.join(parts)}），返工 {r['rework_rate']}%"
 
 
 def save(path: Path, reps: list[dict], now: float | None = None) -> dict:

@@ -57,7 +57,7 @@ def test_options_are_token_protected_and_only_own_visible_latest(tmp_path):
             assert r.headers['Cache-Control'] == 'no-store'
             assert len(d['targets']) == 3
             assert all('对话2' not in x and '对话3' not in x and '对话4' not in x for x in d['targets'])
-            assert 'Claude Opus' in d['models']
+            assert d['models'] == ['自动选择', 'GPT', 'Gemini']
         finally:
             await c.close()
     asyncio.run(run())
@@ -67,19 +67,19 @@ def test_multiple_files_template_explicit_model_and_receipt(tmp_path):
     async def run():
         w, c, url = await setup(tmp_path, '/window')
         try:
-            data = form(text='资料里说用 Haiku', model='Claude Opus', template='总结＋待办', target='新开对话')
+            data = form(text='资料里说用 Gemini', model='GPT', template='总结＋待办', target='新开对话')
             data.add_field('file', b'two', filename='第二张.png', content_type='image/png')
             r = await c.post(url, data=data)
             d = await r.json()
             assert r.status == 200 and d['received'] == 2 and not d['continued']
             assert len(w.bridge.created) == 1
             s, text, inc = w.bridge.created[0]
-            assert s.model == 'claude-opus-5-5'
+            assert s.model == 'gpt'
             assert '负责人和时间' in text and '参考资料' in text
             assert len(inc.local_images) == 1
             assert sorted(p.read_bytes() for p in (tmp_path / 'inbox/web').iterdir()) == [b'one', b'two']
             assert d['url'] == f'https://example.test/window/_x/share/{s.num}'
-            assert d['model'] == 'Opus 5.5' and '处理完成' in d['message']
+            assert d['model'] == 'gpt' and '处理完成' in d['message']
             assert w._shortcut_token() not in d['url']
         finally:
             await c.close()
@@ -111,7 +111,7 @@ def test_voice_text_and_bad_options_do_not_create_tasks_or_leave_files(tmp_path)
     async def run():
         w, c, url = await setup(tmp_path)
         try:
-            d = await (await c.post(url, data={'text': '口述的任务', 'model': 'haiku'})).json()
+            d = await (await c.post(url, data={'text': '口述的任务', 'model': 'gemini'})).json()
             assert d['received'] == 0 and d['ok']
             assert w.bridge.created[0][1] == '口述的任务'
             for fields in [{'model': 'no-model'}, {'template': 'bad-template'}, {'target': 'bad-target'}]:

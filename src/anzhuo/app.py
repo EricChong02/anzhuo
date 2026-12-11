@@ -67,6 +67,11 @@ class Bridge:
         from .schedules import Schedules
         self.schedules = Schedules(data_dir / "schedules.json")
         self.registry = Registry(data_dir / "sessions.json")
+        from .task_groups import import_projects
+        try:
+            import_projects(self.registry, cfg.task_projects)
+        except (OSError, ValueError, KeyError, TypeError):
+            log.exception("未完成本机项目映射导入，保留清单以供重试")
         self.runner = Runner(self.registry, self._turn_done, cfg.max_parallel, on_start=self._turn_started,
                              on_confirm=self._confirm_asked, cfg=cfg)
         translate.enabled = cfg.translate_english
@@ -88,6 +93,7 @@ class Bridge:
             log.warning("消耗记录迁移失败", exc_info=True)
         self.outgoing: dict[int, list[dict]] = {}  # 你刚发给各对话、Claude 记录里还没有的话（网页对话框先显示出来）
         self._compact_from: dict[int, float | None] = {}  # 压缩前的上下文用量，压完报“59% → 12%”
+        self._auto_compact_floor: dict[int, int] = {}  # 上次自动压缩后的剩余 token，防连续重复触发
         self.web = Web(cfg.web_base, cfg.web_port, data_dir,
                        watch_host=cfg.watch_host, accounts=web_accounts(cfg) if cfg.web_base else {}, save_hash=write_web_hash,
                        web_prefix=cfg.web_prefix)
@@ -112,6 +118,9 @@ class Bridge:
 
     async def import_memories(self, owner: str, num: int) -> int:
         return await self.memory_turns.import_session(owner, num)
+
+    async def evolve_memories(self, owner: str, *, force: bool = True) -> int:
+        return await self.memory_turns.evolve(owner, force=force)
 
     def _usage(self, s: Session, turn: Turn) -> None:
         last = None
@@ -167,7 +176,7 @@ class Bridge:
     async def compact(self, num: int | None, via: str = "dingtalk") -> str:
         """压缩某个对话的上下文：发 /compact 给它；正在做就排到这一轮之后。返回给网页的一句话。"""
         s = self.registry.get(num or self.registry.current)
-        if not s or not (s.claude_id or s.codex_id):
+        if not s or not (s.claude_id or s.codex_id or s.acp_id):
             msg = "这个对话还没开始，没什么可压缩的。"
             await self.say("压缩", msg)
             return msg
@@ -179,6 +188,25 @@ class Bridge:
         if via == "dingtalk" or not self.web.enabled:
             await self.detail("压缩", msg)
         return msg
+
+    def _should_auto_compact(self, s: Session, turn: Turn) -> bool:
+        """Gemini 对话一轮正常结束后，达到 token 上限或占比兜底时自动排一次压缩。"""
+        if s.engine != "gemini" or not s.acp_id or s.relay_to or s.num in self.relays.writing:
+            return False
+        if turn.is_error or turn.interrupted or turn.request in ("压缩上下文", RELAY):
+            return False
+        if self.runner.compacting(s.num):
+            return False
+        tok_limit = max(0, int(getattr(self.cfg, "gemini_auto_compact_tokens", 300_000) or 0))
+        pct_limit = max(0, int(getattr(self.cfg, "gemini_auto_compact_pct", 65) or 0))
+        if not tok_limit and not pct_limit:
+            return False
+        tokens = s.context_tokens or 0
+        pct = s.context_pct or 0.0
+        floor = self._auto_compact_floor.get(s.num, 0)
+        if floor and tokens and tokens < floor + 50_000:
+            return False
+        return (tok_limit > 0 and tokens >= tok_limit) or (pct_limit > 0 and pct >= pct_limit)
 
     def _limits(self, s: Session) -> dict:
         """这个对话用的那一家的额度（ACP 引擎查不到额度）。"""
@@ -195,6 +223,11 @@ class Bridge:
             before = self._compact_from.pop(s.num, None)
             after = s.context_pct
             span = f"{before:.0f}% → {after:.0f}%" if before is not None and after is not None else (f"现在 {after:.0f}%" if after is not None else "")
+            if turn.via == "auto":
+                self._auto_compact_floor[s.num] = s.context_tokens or 0
+                log.info("#%s Gemini 自动压缩完成：%s（约 %s token）", s.num, span or "已更新", s.context_tokens or 0)
+                self.registry.save()
+                return
             if self.web.enabled and turn.via != "dingtalk":
                 return   # 网页里点的压缩，网页上看得到结果
             return await self.say("压缩好了", f"{s.label} 压缩好了：上下文 {span}。之前聊过的要点都还记得。")
@@ -224,6 +257,11 @@ class Bridge:
         if turn.is_error and (until := limit_reset(turn.error or turn.final_text)):
             await self.quota.hit_limit(s, until)   # 撞上 5 小时额度：恢复后一分钟自动接着做
         self.registry.save()
+        if self._should_auto_compact(s, turn):
+            self._compact_from[s.num] = s.context_pct
+            self.runner.submit(s, Job(text=COMPACT, via="auto"))
+            log.info("#%s Gemini 上下文已达自动压缩阈值（%s token / %s%%），已排队自动压缩",
+                     s.num, s.context_tokens or 0, f"{s.context_pct:.0f}" if s.context_pct is not None else "?")
         if await self.events.claim("turn_report", s, turn):
             return   # 别人接了，由它告诉你
         if turn.via == "code_handoff":
@@ -290,7 +328,8 @@ class Bridge:
         return done, None, []
 
     async def new_session(self, tokens: list[str], text: str, inc: Incoming, resolved: list[Path] | None = None,
-                          note: str = "", kind: str | None = None, model: str | None = None, effort: str | None = None) -> None:
+                          note: str = "", kind: str | None = None, model: str | None = None, effort: str | None = None,
+                          engine_model: str | None = None) -> None:
         """对外接口：按“新开 文件夹 …”的说法开一个新对话（解析文件夹、没给就用临时文件夹），再交给 start_session。"""
         resolved = list(resolved or [])
         rest = tokens[len(resolved):]
@@ -298,7 +337,7 @@ class Bridge:
             num = self.registry.reserve_num()
             cwd = folders.scratch_dir(self.cfg, num)
             return await self.start_session(num, cwd, [], text, inc, note=note or "（没指定文件夹，用了临时文件夹）", kind=kind,
-                                     model=model, effort=effort)
+                                     model=model, effort=effort, engine_model=engine_model)
         try:
             more, ambiguous, cands = await self._resolve_all(rest)
         except LookupError as e:
@@ -308,7 +347,8 @@ class Bridge:
             return await self.ding.ask_folder(ambiguous, cands, tokens=tokens, resolved=resolved, text=text, inc=inc,
                                               note=note, task_kind=kind)
         num = self.registry.reserve_num()
-        await self.start_session(num, resolved[0], resolved[1:], text, inc, note=note, kind=kind, model=model, effort=effort)
+        await self.start_session(num, resolved[0], resolved[1:], text, inc, note=note, kind=kind, model=model, effort=effort,
+                                 engine_model=engine_model)
 
     async def start_session(self, num: int, cwd: Path, add_dirs: list[Path], text: str, inc: Incoming, note: str = "",
                             kind: str | None = None, model: str | None = None, effort: str | None = None,
@@ -324,6 +364,8 @@ class Bridge:
             if router and text and not model and not inline_overrides(text)[0]:
                 kind = await router.classify_kind(text) or kind   # 按内容区分工作文档、前端设计与其他开发
         s = Session(num=num, name=name, cwd=str(cwd), add_dirs=[str(p) for p in add_dirs], owner=owner, root=root)
+        if owner == "admin" and inc.task_project:
+            s.task_group, s.task_group_manual = inc.task_project, True
         said_model, said_effort = inline_overrides(text)
         chosen = None
         if not (model or said_model):   # 没指定时照分工表挑（首选用不了换备选）
@@ -332,15 +374,20 @@ class Bridge:
             effort = effort or chosen.effort or None
         if engines.by_key(model or said_model) is engines.LUNA:
             engine_model = engines.CODEX.DEFAULT_MODEL
-        alt = engines.engine_of(model or said_model)   # 选的是别家（GPT、Kimi 等）：换引擎，模型那一栏不再是 Claude 的型号
-        if root and alt and not engines.get(alt).fenced_ok:   # 受限账号只用 Claude
+        alt = engines.engine_of(model or said_model)   # 选的是 GPT / Gemini / Kimi 等
+        if not alt and not root:
+            alt = engines.CODEX.name
+        if root and alt and not engines.get(alt).fenced_ok:   # 受限账号暂不可用
             model = said_model = alt = None
-        if alt:   # ACP 引擎（Kimi 等）的 engine_model 是它自己的模型名；GPT 用 Codex 自己配置的
+        if alt:
             s.engine, model, said_model = alt, None, None
             s.model = (engine_model or said_engine_model(alt, text)) if engines.get(alt).pick_model == "own" else None
+        elif root:
+            s.engine = engines.CLAUDE.name
         s.model = model or said_model or s.model
         s.effort = effort or said_effort or s.effort
         self.registry.add(s)
+        inc.opened_num = s.num
         where = folders.display(cwd) + "".join(f" ＋ {folders.display(p)}" for p in add_dirs)
         why = (f"分工表 · {KIND_CN.get(kind, '简单任务')}" + (f" · {chosen.note}" if chosen.note else "") if chosen
                else engines.get(s.engine).brand if alt else "你指定的")
@@ -450,16 +497,19 @@ class Bridge:
         except FileNotFoundError:
             pass
         asyncio.create_task(housekeeping.attachment_loop(self))
+        asyncio.create_task(housekeeping.memory_evolve_loop(self))
         if self.cfg.auto_cleanup:   # 每天清理、每月体检（配置 auto_cleanup）
             asyncio.create_task(housekeeping.cleanup_loop(self))
         asyncio.create_task(self.quota.loop())
-        asyncio.create_task(housekeeping.spend_loop(self))
-        asyncio.create_task(housekeeping.value_loop(self))   # 每周“额度换来了什么”
         asyncio.create_task(self.jobs.loop())
         asyncio.create_task(self.runner.title_all(self.data_dir / "turns"))   # 旧对话补上短名字
+        from . import acp as acp_conn
         from .codex import codex_bin, probe_models
-        if codex_bin():   # 记下 Codex 能用哪些型号（Sol / Terra / Luna …），网页菜单用
+        if codex_bin():   # 记下 Codex 能用哪些型号（Sol / Astra …），网页菜单用
             asyncio.create_task(probe_models())
+        for key in acp_conn.ENGINES:
+            if acp_conn.available(key):
+                asyncio.create_task(acp_conn.probe(key, str(Path.home())))
         self.quota.resume_waiting()   # 重启前撞了额度在等恢复的，接着等
         log.info("远窗启动，已登记 %d 个对话%s", len(self.registry.sessions), "" if client else "（钉钉已停用，只用网页）")
         if client:

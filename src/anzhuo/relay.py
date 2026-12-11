@@ -60,9 +60,9 @@ GO = "继续"   # “换家接着做”：开好新对话替你说的第一句
 
 
 def pick_of(s) -> str:
-    """对话现在用的是分工表里的哪一项：Claude 的型号短名（没记型号返回空）或别家的键。"""
+    """对话现在用的是分工表里的哪一项：历史 Claude 返回型号短名或 claude，其余返回引擎键。"""
     if engines.get(s.engine) is engines.CLAUDE:
-        return next((k for k in engines.MODELS if k in (s.model or "").lower()), "")
+        return next((k for k in engines.MODELS if k in (s.model or "").lower()), engines.CLAUDE.key)
     return engines.get(s.engine).key
 
 
@@ -157,15 +157,16 @@ class Relays:
 
     # ---------- 能换到哪 ----------
     def capped(self, s) -> bool:
-        fam = split.family(pick_of(s) or "sonnet")
+        if engines.get(s.engine) is engines.CLAUDE:
+            return True
+        fam = split.family(pick_of(s) or "gpt")
         return s.limit_until > time.time() or self.b.quota_levels.get(fam) == "撞线"
 
     def targets(self, s) -> list[dict]:
-        """除了原样接力，还能换到哪（网页按钮用）：[{to, label, level}]。没装、受限账号不能用、文件夹不许发、
-        那家也撞线了的不列；原对话撞线时同一家的也不列（换了也接不上）。DeepSeek 不列：接复杂的活不如这两家（质量优先）。"""
+        """除了原样接力，还能换到哪（网页按钮用）：[{to, label, level}]。Claude 已下线，只在 GPT / Gemini 间互换，旧 Claude 对话可接力到 GPT 或 Gemini。"""
         cur = pick_of(s)
-        fam = split.family(cur or "sonnet")
-        cands = ((["sonnet"] if cur in ("opus", "fable") else []) + ["gpt"]) if fam == engines.CLAUDE.key else ["opus", "sonnet"]
+        fam = split.family(cur or "gpt")
+        cands = ["gpt", "gemini"] if fam == engines.CLAUDE.key else ([k for k in ("gpt", "gemini") if k != fam])
         capped, paths = self.capped(s), [s.cwd, *s.add_dirs]
         out = []
         for to in cands:
@@ -178,7 +179,7 @@ class Relays:
     # ---------- 开始接力 ----------
     def refuse(self, s, to: str = "") -> str:
         """现在不能接力的原因；能接返回空。"""
-        if not s or not (s.claude_id or s.codex_id):
+        if not s or not (s.claude_id or s.codex_id or s.acp_id):
             return "这个对话还没开始，不用接力。"
         if s.relay_to and self.b.registry.get(s.relay_to):
             return f"已经接力到 #{s.relay_to} 了。"
@@ -186,6 +187,8 @@ class Relays:
             return ""
         if self.b.runner.busy(s.num):
             return "正在回答或还有排队消息，请等回答结束后再接力。"
+        if engines.get(s.engine) is engines.CLAUDE and not to:
+            return "本机已卸载 Claude，请选择换到 GPT 或 Gemini 接力。"
         if to and to not in {t["to"] for t in self.targets(s)}:
             return f"现在换不了 {pick_label(to)}（没装、不能用，或那家额度也用完了）。"
         if not to and self.capped(s):
@@ -257,8 +260,8 @@ class Relays:
         engine, model, effort = p.engine, p.model, p.effort
         if to:
             alt = engines.engine_of(to)
-            engine, model = alt or engines.CLAUDE.name, None if alt else engines.MODELS[to]
-            if split.family(to) != split.family(pick_of(p) or "sonnet"):
+            engine, model = alt or engines.CODEX.name, None
+            if split.family(to) != split.family(pick_of(p) or "gpt"):
                 effort = None   # 两家的深度不通用，用新那家的默认
         frm = pick_label(pick_of(p)) if pick_of(p) else engines.get(p.engine).label
         head = HEAD.format(why=WHY[why].format(to=pick_label(to), frm=f"（{frm}）"),

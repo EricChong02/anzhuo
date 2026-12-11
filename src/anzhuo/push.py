@@ -1,5 +1,5 @@
 """手机通知（Web Push）：远窗加到 iPhone/iPad 主屏幕后，对话做完、等你回答、出错时直接弹系统通知。
-签名用的 VAPID 私钥存在钥匙串 anzhuo.webpush（第一次用时生成）；各台设备的订阅存在 push.json。"""
+签名用的 VAPID 私钥存在钥匙串 anzhuo.webpush（兼容旧 anzhuo.webpush，第一次用时生成）；各台设备的订阅存在 push.json。"""
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +12,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 KEYCHAIN = "anzhuo.webpush"
+LEGACY_KEYCHAIN = "anzhuo.webpush"
 
 
 def _b64(raw: bytes) -> str:
@@ -19,12 +20,13 @@ def _b64(raw: bytes) -> str:
 
 
 def _load_vapid():
-    """从钥匙串取私钥；没有就生成一把存进去。"""
+    """从钥匙串取私钥（优先新服务名，兼容旧 anzhuo.webpush）；没有就生成一把存进去。"""
     from py_vapid import Vapid
-    r = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN, "-a", "vapid", "-w"],
-                       capture_output=True, text=True)
-    if r.returncode == 0 and r.stdout.strip():
-        return Vapid.from_raw(r.stdout.strip().encode())
+    for service in (KEYCHAIN, LEGACY_KEYCHAIN):
+        r = subprocess.run(["security", "find-generic-password", "-s", service, "-a", "vapid", "-w"],
+                           capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            return Vapid.from_raw(r.stdout.strip().encode())
     v = Vapid()
     v.generate_keys()
     raw = _b64(v.private_key.private_numbers().private_value.to_bytes(32, "big"))

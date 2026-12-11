@@ -10,16 +10,20 @@ const admOwners = d => [...new Set(['admin', ...d.accounts.map(a => a.owner)])];
 const ownerColor = (d, o) => admOwners(d).indexOf(o) % 2 ? 'var(--s2)' : 'var(--s1)';
 function openAdmin(tab, fromPop) {
   if (me.role === 'user') return goList();
+  const wasIn = $('#app').classList.contains('in'), single = isSinglePane();
   if (sel) presence(false);
-  sel = null; admTab = tab || admTab;
+  sel = null; threadDeferred = null; admTab = tab || admTab;
   if (!fromPop) navTo({a: admTab}, '#admin');
+  if (!wasIn && single) beginNavAnim(340);
   $('#app').classList.add('in');
-  $('#main').innerHTML = `<div class="head"><button class="icon-btn back" id="back">${ICON.back}</button><div class="ti"><b>管理</b></div>
+  $('#main').innerHTML = `<div class="head"><button class="icon-btn back" id="back" aria-label="打开侧栏">${ICON.drawer}</button><div class="ti"><b>管理</b></div>
       <div class="adm-tabs" id="admTabs" role="tablist"><button role="tab" data-t="usage">用量</button><button role="tab" data-t="accounts">账号</button><button role="tab" data-t="settings">设置</button></div></div>
     <div class="adm" id="adm"><div class="col" id="admCol"></div></div>`;
-  $('#back').onclick = () => history.state && history.state.a ? history.back() : goList();
+  $('#back').onclick = () => openDrawer();
+  updateDrawerBadge();
   $('#admTabs').onclick = e => { const b = e.target.closest('button'); if (!b || b.dataset.t === admTab) return; admTab = b.dataset.t; history.replaceState({a: admTab}, '', '#admin'); drawAdmin(); };
-  renderSide(); drawAdmin(); loadAdmin();
+  if (single && !wasIn) syncSideSelection(null); else renderSide();
+  drawAdmin(); loadAdmin();
 }
 async function loadAdmin() {
   try {
@@ -89,7 +93,8 @@ function drawUsage(col, d) {
     return `<span><i class="sw" style="background:${ownerColor(d, o)}"></i>${esc(ownerName(o))}<b class="num">${wk(u, r.cost) || tokn(r.tokens)}</b></span>`; }).join('')}</div>` : '';
   const facts = [wk(u, u.total_cost) ? `估算周额度 ${wk(u, u.total_cost)}` : '', `${turns} 轮`, gptToks ? `Codex ${tokn(gptToks)}` : ''].filter(Boolean);
   const convs = u.conversations, shown = admAllConvs ? convs : convs.slice(0, 8);
-  col.innerHTML = `<div class="adm-h"><span>额度</span></div><div class="aq-grid">${quotaPlate('Claude', d.limits) + quotaPlate('Codex', d.limits_gpt) + others}</div>
+  const geminiPlate = (d.limits_gemini?.length || d.gemini_available) ? quotaPlate('Gemini', d.limits_gemini || []) : '';
+  col.innerHTML = `<div class="adm-h"><span>额度</span></div><div class="aq-grid">${quotaPlate('Codex', d.limits_gpt) + geminiPlate + others}</div>
     <div class="adm-h"><span>消耗</span><div class="adm-tabs" id="admDays">${['week', 7, 14, 30, 90].map(n => `<button data-d="${n}" class="${n === admDays ? 'on' : ''}">${n === 'week' ? '本周' : n + ' 天'}</button>`).join('')}</div></div>
     ${d.period === 'week' && !d.week_available ? '<div class="ac-empty">本周数据暂不可用</div>' : ''}
     <div class="plate"><div class="au-big"><b class="num">${tokn(toks)}</b><span>tokens · ${facts.join(' · ')}</span></div>${legend}

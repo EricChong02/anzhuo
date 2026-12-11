@@ -9,6 +9,8 @@
 .memory-dialog .memory-state:not([hidden]){margin:0 0 12px}
 .memory-dialog .memory-state.bad{color:var(--red)}
 .memory-import{border-block:1px solid var(--hair);margin:12px 0 20px;padding:3px 0}
+.memory-profile{margin:10px 0 6px;display:flex;flex-direction:column;gap:8px}
+.memory-profile textarea{min-height:92px;resize:vertical}
 .memory-import summary,.memory-answer summary{cursor:pointer;padding:10px 0}
 .memory-import form{padding:6px 0 12px}
 .memory-dialog input[type=search],.memory-dialog select,.memory-dialog textarea{box-sizing:border-box;width:100%;min-width:0;color:var(--ink);background:var(--bg);border:1px solid var(--hair);border-radius:var(--r1);font:inherit;font-size:16px;padding:8px 12px}
@@ -26,3 +28,15 @@
 .memory-dialog .memory-buttons{justify-content:flex-end}
 .memory-dialog textarea{resize:vertical;min-height:76px}
 .memory-dialog .memory-forget{color:var(--ink);margin:6px 0}
+.memory-dialog .memory-suggestions{margin:14px 0 6px;padding-top:12px;border-top:1px solid var(--hair)}
+.memory-dialog .memory-sec-head{display:flex;align-items:center;justify-content:space-between;font-weight:500;font-size:var(--t3);margin-bottom:6px}
+.memory-dialog .memory-sec-count{color:var(--mute);font-size:var(--t2);font-weight:400}
+.memory-dialog .memory-sug{border-top:1px solid var(--hair);padding:10px 0 2px}
+.memory-dialog .memory-sug:first-child{border-top:0;padding-top:4px}
+.memory-dialog .memory-sug-title{margin-top:4px;color:var(--ink);font-weight:500;font-size:var(--t3)}
+.memory-dialog .memory-sug-body{margin-top:4px;color:var(--ink);font-size:var(--t2);line-height:1.6}
+.memory-dialog .memory-sug-patch{margin-top:6px;padding:8px 10px;border:1px solid var(--hair);border-radius:var(--r1);background:var(--bg);color:var(--ink);font-size:var(--t2);line-height:1.55}
+.memory-dialog .memory-sug-src{display:inline;width:auto;min-height:0;height:auto;padding:0 2px;color:var(--acc);font-size:inherit}
+.memory-dialog .memory-domains{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 10px}
+.memory-dialog .memory-domains button{width:auto;min-height:32px;height:auto;padding:4px 10px;border:1px solid var(--hair);border-radius:999px;background:var(--bg);color:var(--mute);font-size:var(--t2)}
+.memory-dialog .memory-domains button.on{border-color:var(--acc);color:var(--acc)}

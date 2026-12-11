@@ -117,7 +117,7 @@ def test_chat_api(tmp_path, monkeypatch):
     class FakeRunner:
         def __init__(self):
             self.turns, self.stopped = {}, []
-            self.limits, self.default_effort = {"five_hour": (0.37, "10月25日 21:00"), "seven_day": (0.22, None)}, "medium"
+            self.limits, self.limits_gpt, self.default_effort = {}, {"five_hour": (0.37, "10月25日 21:00"), "seven_day": (0.22, None)}, "medium"
 
         def busy(self, n):
             return n in self.turns
@@ -157,6 +157,8 @@ def test_chat_api(tmp_path, monkeypatch):
         async def new_session(self, tokens, text, inc, note="", kind=None, model=None, effort=None):
             self.new.append((tokens, text))
             self.new_model = (model, effort)
+            self.opened_project = inc.task_project
+            inc.opened_num = 8
             self.registry.sessions[8] = Session(num=8, name="新", cwd="/x")
 
     async def go():
@@ -175,12 +177,13 @@ def test_chat_api(tmp_path, monkeypatch):
             d = await (await c.get("/_x/api/sessions")).json()
             assert d["sessions"][0]["unread"] is False                         # 打开看过就不算了
             assert d["sessions"][1]["detail"].startswith("在做 · 2 分钟 · 已记录 2 项操作")
-            assert [{k: v for k, v in l.items() if k in ("name", "pct", "reset")} for l in d["limits"]] == [{"name": "5 小时", "pct": 37, "reset": "10月25日 21:00"}, {"name": "本周", "pct": 22, "reset": ""}]
+            assert d["limits"] == []
+            assert [{k: v for k, v in l.items() if k in ("name", "pct", "reset")} for l in d["limits_gpt"]] == [{"name": "5 小时", "pct": 37, "reset": "10月25日 21:00"}, {"name": "本周", "pct": 22, "reset": ""}]
             assert "远窗" in await (await c.get("/_x/")).text()
             t7 = await (await c.get("/_x/api/thread/7")).json()
             assert t7["live"]["steps"] == ["看 a", "跑命令：du"] and t7["decision"] is None
             assert t7["live"]["progress"] == "已记录 2 项操作"
-            assert t7["usage"] == {"model": "默认模型", "effort": "中", "context": None, "mkey": "", "ekey": "medium", "compacting": "", "busy": True, "tokens": None, "relay": None, "has_quota": True}
+            assert t7["usage"]["mkey"] == "gpt" and t7["usage"]["busy"] is True and t7["usage"]["has_quota"] is True and t7["usage"]["emodel"]
             png = "data:image/png;base64," + __import__("base64").b64encode(b"\x89PNG").decode()
             r = await (await c.post("/_x/api/send", json={"num": 7, "text": "顺便看看桌面", "images": [png]})).json()
             assert r == {"ok": True, "injected": True}
@@ -238,6 +241,11 @@ def test_chat_api(tmp_path, monkeypatch):
             assert t7["live"]["progress"] == "已完成 1/3 步"
             r = await (await c.post("/_x/api/send", json={"text": "查一下天气", "folder": ""})).json()
             assert r["num"] == 8 and b.new == [([], "查一下天气")]
+            b.cfg.task_projects = {"课程研发": "前端"}
+            assert (await c.post("/_x/api/send", json={"text": "错项目", "project": "临时名称"})).status == 400
+            r = await (await c.post("/_x/api/send", json={"text": "课件", "project": "课程研发", "folder": "scratch"})).json()
+            assert r["num"] == 8 and b.opened_project == "课程研发"
+            assert (await c.post("/_x/api/manage/8", json={"action": "task_group", "value": "未知项目"})).status == 400
             # 新对话“在哪做”：远窗自动判断 / 不碰文件（“接着做某门课”见 test_ext_course.py）
             d = await (await c.get("/_x/api/sessions")).json()
             assert d["ext"] == {}
@@ -271,10 +279,10 @@ def test_chat_api(tmp_path, monkeypatch):
             await c.post("/_x/api/send", json={"text": "查天气", "folder": "scratch", "model": "gpt"})
             assert b.new_model == ("gpt", None)                       # 用 Codex（GPT）新开
             b.registry.save = lambda: None
-            assert (await (await c.post("/_x/api/settings/7", json={"model": "haiku", "effort": "xhigh"})).json())["ok"]
-            assert (b.registry.sessions[7].model, b.registry.sessions[7].effort) == ("claude-haiku-5-5", "xhigh")
+            assert (await (await c.post("/_x/api/settings/7", json={"engine_model": "gpt-6.2-astra", "effort": "xhigh"})).json())["ok"]
+            assert (b.registry.sessions[7].model, b.registry.sessions[7].effort) == ("gpt-6.2-astra", "xhigh")
             u = (await (await c.get("/_x/api/thread/7")).json())["usage"]
-            assert (u["mkey"], u["ekey"]) == ("haiku", "xhigh")
+            assert (u["mkey"], u["emodel"], u["ekey"]) == ("gpt", "gpt-6.2-astra", "xhigh")
             # 手机通知：后台脚本不登录也能取；订阅要像样（https 地址 + keys）才收
             assert "showNotification" in await (await c.get("/_x/sw.js")).text()
             sub = {"endpoint": "https://web.push.apple.com/abc", "keys": {"p256dh": "x", "auth": "y"}}
@@ -510,59 +518,22 @@ def test_manage_and_search(tmp_path):
 
 def test_model_names_follow_configuration(tmp_path, monkeypatch):
     from anzhuo.web import display_model, model_options
-    from anzhuo.engines import MODELS
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text('model = "gpt-6.1-sol"\n')
-    monkeypatch.setitem(MODELS, "opus", "claude-opus-7-2")
     opts = dict(model_options())
+    assert "sonnet" not in opts and "opus" not in opts and "haiku" not in opts
+    assert list(opts)[0] == "gpt"
     assert "gpt-6-luna" not in opts
-    assert opts["opus"] == "Claude Opus 7.2"
     assert opts["gpt"] == "GPT-6.2 Sol"  # 远窗默认独立于桌面 Codex 配置
-    assert opts["fable"] == "Claude Fable 5.2"
     assert display_model("GPT（gpt-6.1-sol）") == "GPT-6.1 Sol"
+    assert display_model("Gemini（gemini-4-neon）") == "Gemini 4 Neon"
+    assert display_model("gemini-4-carbon") == "Gemini 4 Carbon"
     assert display_model("claude-haiku-5-5") == "Claude Haiku 5.5"
     assert display_model("unknown-version") == "unknown-version"
     (tmp_path / "config.toml").write_text("bad = [")
     assert dict(model_options())["gpt"] == "GPT-6.2 Sol"
     (tmp_path / "config.toml").unlink()
     assert dict(model_options())["gpt"] == "GPT-6.2 Sol"
-
-
-def test_fork(tmp_path, monkeypatch):
-    """分叉：另开一个对话，带着到那条回复为止的记录、从那里另起；原对话不动。从第一句分叉 = 从头另开。"""
-    from types import SimpleNamespace as NS
-    from anzhuo import thread as th
-    from anzhuo.sessions import Session
-
-    p = Session(num=6, name="大数据第二节磨课", cwd=str(tmp_path), claude_id="sid6", model="m", worked=True)
-    sessions = {6: p}
-    nums = iter([9, 10])
-    reg = NS(sessions=sessions, get=sessions.get, visible=lambda owner="admin": list(sessions.values()), save=lambda: None,
-             reserve_num=lambda: next(nums), add=lambda s: sessions.setdefault(s.num, s))
-    monkeypatch.setattr(th, "full_messages", lambda sid, cwd, times=None: sid)
-    monkeypatch.setattr(th, "history", lambda msgs, limit=300, times=None: [
-        {"who": "you", "text": "一", "uuid": "u1"}, {"who": "claude", "text": "好", "end": "a1"},
-        {"who": "you", "text": "二", "uuid": "u2"}, {"who": "claude", "text": "好", "end": "a2"}])
-
-    async def go():
-        w = Web("http://x", 0, tmp_path)
-        w.bridge = NS(registry=reg, record=lambda *a, **k: None)
-        w._logged_in = lambda r: True
-        c = TestClient(TestServer(w.app()))
-        await c.start_server()
-        try:
-            r = await (await c.post("/_x/api/fork/6", json={"to": "a1"})).json()
-            s = sessions[r["num"]]
-            assert (s.claude_id, s.rewind_at, s.forking, s.fork_from, s.cwd, s.model) == ("sid6", "a1", True, 6, p.cwd, "m")
-            assert p.claude_id == "sid6" and not p.rewind_at                       # 原对话不动
-            assert (await (await c.post("/_x/api/rewind/" + str(s.num), json={"cancel": True})).json())["ok"] is False
-            assert (await (await c.post("/_x/api/fork/6", json={"to": "zz"})).json())["ok"] is False
-            r = await (await c.post("/_x/api/fork/6", json={"to": ""})).json()
-            assert sessions[r["num"]].claude_id is None and not sessions[r["num"]].forking
-        finally:
-            await c.close()
-
-    asyncio.run(go())
 
 
 def test_codex_rewind_fork_cancel_and_persist(tmp_path):
@@ -763,51 +734,6 @@ def test_turn_duration_matches_record_identity_not_next_reply():
         assert "elapsed" not in thread.attach_records([{"who": "claude", "text": "旧记录"}], [rec])[0]
 
 
-def test_claude_late_archive_refreshes_attachments(tmp_path, monkeypatch):
-    """先读到最终文字、稍后才归档附件：缓存与实时事件都必须更新。"""
-    from types import SimpleNamespace as NS
-    from anzhuo.sessions import Session
-    from anzhuo import cleanup, thread
-    from anzhuo.web import turns
-
-    async def go():
-        now = int(time.time())
-        s = Session(num=6, name="交付", cwd=str(tmp_path), claude_id="sid6", updated=now)
-        w = Web("http://x.example", 0, tmp_path, user="u", pw_hash=hash_password("p", iters=1000))
-        w.bridge = NS(registry=NS(get=lambda n: s, save=lambda: None), outgoing={},
-                      runner=NS(turns={}, limits={}, default_effort="medium", compacting=lambda n: "",
-                                busy=lambda n: False, queued=lambda n: []), relays=NS(writing={}, targets=lambda s: []))
-        monkeypatch.setattr(thread, "full_messages", lambda *a: [])
-        monkeypatch.setattr(thread, "history", lambda *a, **kw: [{"who": "claude", "text": "图片和文件已做好", "ts": now - 1}])
-        c = TestClient(TestServer(w.app()))
-        await c.start_server()
-        try:
-            await c.post("/_x/login", data={"username": "u", "password": "p"})
-            before = w._sig_thread(6)
-            data = await (await c.get("/_x/api/thread/6")).json()
-            assert not data["items"][0].get("files")
-            img, pdf = tmp_path / "图.png", tmp_path / "文件.pdf"
-            img.write_bytes(b"\x89PNG")
-            pdf.write_bytes(b"%PDF-1.4")
-            tid = w.save_turn("#6 交付", Turn(started=now - 20, ended=now, final_text="图片和文件已做好",
-                                         images=[str(img)], files=[str(pdf)]), str(tmp_path), "完成")
-            assert s.updated == now and w._sig_thread(6) != before
-            data = await (await c.get("/_x/api/thread/6")).json()
-            reply = data["items"][0]
-            assert reply["tid"] == tid and len(reply["images"]) == len(reply["files"]) == 1
-            for url, expected in [(reply["images"][0], img.read_bytes()), (reply["files"][0]["url"], pdf.read_bytes())]:
-                r = await c.get(url)
-                assert r.status == 200 and await r.read() == expected
-            monkeypatch.setattr(turns, "attachment_expired", lambda sent_at: cleanup.attachment_expired(
-                sent_at, now + cleanup.KEEP_FILES_DAYS * 86400))
-            assert not w._records(6)[0]["files"] and not w._records(6)[0]["images"]
-            assert (await c.get(reply["files"][0]["url"])).status == 404
-            assert (await c.get(reply["images"][0])).status == 404
-            assert img.is_file() and pdf.is_file()
-        finally:
-            await c.close()
-    asyncio.run(go())
-
 
 def test_all_selected_images_reach_model_in_order(tmp_path):
     """网页选 18 张必须原样送出，忙碌时插话也不能静默只留前 6 张。"""
@@ -906,60 +832,6 @@ def test_browse_defaults_to_projects_and_lists_only_visible_dirs(tmp_path, monke
             await c.close()
     asyncio.run(go())
 
-
-def test_resume_claude_code_history(tmp_path, monkeypatch):
-    """电脑端对话：不分文件夹列出时去掉远窗自己开的、临时文件夹和家目录里的；只接这个文件夹里真有的；接过的（含收起的）回到原来那个，不重复开；写接口校验同源。"""
-    from types import SimpleNamespace as NS
-    from anzhuo.sessions import Registry, Session
-
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    sid_a, sid_b = "aaaaaaaa-1111-2222-3333-444444444444", "bbbbbbbb-1111-2222-3333-444444444444"
-    scratch = tmp_path / "scratch"
-    sid_own, sid_tmp, sid_home = ("dddddddd-0000-0000-0000-00000000000" + c for c in "123")
-    infos = [NS(session_id=sid_a, custom_title="", summary="修登录\n报错", first_prompt="", last_modified=1_700_000_000_000, cwd=str(proj)),
-             NS(session_id=sid_b, custom_title="周报", summary="", first_prompt="", last_modified=1_700_000_100_000, cwd=str(proj))]
-    sid_live = "eeeeeeee-1111-2222-3333-444444444444"
-    live = [NS(session_id=sid_live, custom_title="电脑上刚写过", summary="", first_prompt="", last_modified=int(time.time() * 1000) - 30_000, cwd=str(proj))]
-    others = [NS(session_id=sid_own, custom_title="远窗自己开的", summary="", first_prompt="", last_modified=1, cwd=str(proj)),
-              NS(session_id=sid_tmp, custom_title="临时", summary="", first_prompt="", last_modified=1, cwd=str(scratch / "20261103-1")),
-              NS(session_id=sid_home, custom_title="家目录", summary="", first_prompt="", last_modified=1, cwd=str(Path.home()))]
-    monkeypatch.setattr(Web, "_cc_list", staticmethod(lambda d, limit: infos + others if d is None else infos + live if Path(d) == proj else []))
-
-    async def go():
-        reg = Registry(tmp_path / "sessions.json")
-        old = reg.add(Session(num=reg.reserve_num(), name="早接过的", cwd=str(proj), claude_id=sid_b, hidden=True, hidden_at=time.time(), from_desktop=True))
-        reg.add(Session(num=reg.reserve_num(), name="远窗开的", cwd=str(proj), claude_id=sid_own))
-        w = Web("http://x.example", 0, tmp_path, user="u", pw_hash=hash_password("p", iters=1000))
-        w.bridge = NS(registry=reg, cfg=NS(scratch_root=str(scratch)))
-        c = TestClient(TestServer(w.app()))
-        await c.start_server()
-        try:
-            await c.post("/_x/login", data={"username": "u", "password": "p"})
-            d = await (await c.get("/_x/api/cc-sessions")).json()               # 电脑端对话：不分文件夹
-            assert [(x["id"], x["cwd"], x["num"]) for x in d["sessions"]] == [(sid_a, str(proj), None), (sid_b, str(proj), old.num)]
-            d = await (await c.get("/_x/api/cc-sessions", params={"path": str(proj)})).json()
-            assert [(x["id"], x["title"], x["num"]) for x in d["sessions"]] == [(sid_a, "修登录 报错", None), (sid_b, "周报", old.num), (sid_live, "电脑上刚写过", None)]
-            resume = lambda sid, path=str(proj), **kw: c.post("/_x/api/resume-cc", json={"path": path, "session_id": sid, "name": "接着"}, **kw)
-            w.base = "https://x.example"                                                       # 外网地址才校验同源
-            assert (await resume(sid_a, headers={"Origin": "https://evil.example"})).status == 403
-            assert (await resume("cccccccc-0000-0000-0000-000000000000")).status == 400      # 不在这个文件夹里
-            assert (await resume(sid_a, path=str(tmp_path / "别处"))).status == 400
-            assert (await resume("../../etc")).status == 400
-            r = await (await resume(sid_a)).json()
-            s = reg.get(r["num"])
-            assert s.claude_id == sid_a and s.cwd == str(proj) and s.from_desktop
-            assert (await (await resume(sid_a)).json())["num"] == r["num"]                  # 再接一次不重复开
-            r = await (await resume(sid_b)).json()
-            assert r["num"] == old.num and r["existing"] and not old.hidden                 # 收起的找回来
-            r = await (await resume(sid_live)).json()
-            assert r["warn"] and 25 <= r["ago"] <= 60 and len(reg.sessions) == 3              # 电脑上可能还开着：先提醒，不接
-            r = await (await c.post("/_x/api/resume-cc", json={"path": str(proj), "session_id": sid_live, "force": True})).json()
-            assert reg.get(r["num"]).claude_id == sid_live                                       # 确认关掉了再接
-            assert len(reg.sessions) == 4
-        finally:
-            await c.close()
-    asyncio.run(go())
 
 
 def test_relay_continuous_history_and_old_entry(tmp_path):
@@ -1404,3 +1276,131 @@ def test_translation_cache_evicts_least_recently_used(tmp_path, monkeypatch):
     w._zh = {ko: "旧译文", kn: "新译文"}
     assert w._zh_or_later(old) == "旧译文"           # 读取一次，旧条目变成最近使用
     assert list(w._zh) == [kn, ko]
+
+
+def test_gemini_and_codex_model_picker_api(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    from anzhuo import acp, codex
+    from anzhuo.sessions import Session
+
+    monkeypatch.setattr(acp, "available", lambda eng: eng == "gemini")
+    monkeypatch.setattr(acp, "MODELS_SEEN", {
+        "gemini": {"models": ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"], "current": "gemini-4-neon"},
+    })
+    monkeypatch.setattr(codex, "MODELS_SEEN", {"gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.2-astra": "GPT-6.2 Astra"})
+
+    gs = Session(num=8, name="Gemini 测试", cwd=str(tmp_path), engine="gemini", model="gemini-4-hydrogen", effort="high")
+    sessions = {8: gs}
+    opened = []
+
+    async def new_session(folders, text, inc, **kw):
+        inc.opened_num = 9
+        opened.append((kw.get("model"), kw.get("engine_model")))
+
+    b = NS(
+        cfg=NS(folders={}, scratch_root=str(tmp_path / "s"), task_projects={}, task_grouping=False),
+        registry=NS(sessions=sessions, current=8, get=sessions.get, visible=lambda owner="admin": list(sessions.values()), save=lambda: None),
+        runner=NS(turns={}, limits={}, limits_gpt={}, default_effort="medium", busy=lambda n: False, compacting=lambda n: "", queued=lambda n: []),
+        relays=NS(writing=set(), targets=lambda s: []),
+        outgoing={},
+        record=lambda *a, **k: None,
+        new_session=new_session,
+        user_id="me",
+    )
+
+    async def go():
+        w = Web("http://x.example", 0, tmp_path, user="u", pw_hash=hash_password("p", iters=1000))
+        w.bridge = b
+        c = TestClient(TestServer(w.app()))
+        await c.start_server()
+        try:
+            await c.post("/_x/login", data={"username": "u", "password": "p"})
+            d = await (await c.get("/_x/api/sessions")).json()
+            assert [m[0] for m in d["models"]] == ["gpt", "gemini"]
+            assert d["codex_models"] == [["gpt-6.2-sol", "GPT-6.2 Sol"], ["gpt-6.2-astra", "GPT-6.2 Astra"]]
+            assert d["gemini_models"] == [
+                ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+                ["gemini-4-neon", "Gemini 4 Neon"],
+                ["gemini-4-carbon", "Gemini 4 Carbon"],
+            ]
+            r = await (await c.post("/_x/api/send", json={"text": "试试", "folder": "scratch", "model": "gemini", "engine_model": "gemini-4-neon"})).json()
+            assert r == {"ok": True, "num": 9} and opened[-1] == ("gemini", "gemini-4-neon")
+            r = await (await c.post("/_x/api/send", json={"text": "试试", "folder": "scratch", "model": "gemini", "engine_model": "claude-opus-5-5"})).json()
+            assert r == {"ok": True, "num": 9} and opened[-1] == ("gemini", None)
+            await c.post("/_x/api/settings/8", json={"model": "gemini", "engine_model": "gemini-4-carbon", "effort": "medium"})
+            assert (gs.model, gs.effort) == ("gemini-4-carbon", "medium")
+            t8 = await (await c.get("/_x/api/thread/8")).json()
+            assert (t8["usage"]["mkey"], t8["usage"]["emodel"], t8["usage"]["model"]) == ("gemini", "gemini-4-carbon", "Gemini 4 Carbon")
+            assert t8["usage"]["has_quota"] is True
+        finally:
+            await c.close()
+
+    asyncio.run(go())
+
+
+def test_gemini_quota_in_sessions_admin_and_frontend(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+    from types import SimpleNamespace as NS
+    from anzhuo import acp, engines
+    from anzhuo.config import Config
+    from anzhuo.sessions import Registry, Session
+
+    reg = Registry(tmp_path / "sessions.json")
+    reg.add(Session(num=1, name="Gemini 调研", cwd=str(tmp_path), engine="gemini", model="gemini-4-hydrogen", owner="admin"))
+    refreshed = []
+
+    async def fake_refresh_gemini(force: bool = False):
+        refreshed.append(force)
+        b.runner.limits_gemini = {"five_hour": (0.21, "12月10日 13:21"), "seven_day": (0.09, "12月17日 08:21")}
+
+    monkeypatch.setattr(acp, "available", lambda name: name == "gemini")
+    b = NS(
+        registry=reg,
+        cfg=Config(client_id="t", allowed_user_ids=["me"], folders={}, scratch_root=str(tmp_path)),
+        runner=NS(
+            turns={}, limits={"seven_day": (0.4, "12月17日 08:00")}, limits_gpt={"seven_day": (0.15, "12月17日 09:00")},
+            limits_gemini={}, refresh_gemini_usage=fake_refresh_gemini, default_effort="medium",
+            busy=lambda n: False, compacting=lambda n: "", queued=lambda n: [], last={},
+        ),
+        relays=NS(writing=set(), targets=lambda s: []),
+        ext=NS(hooks=lambda name: []),
+        user_id="me",
+    )
+
+    async def go():
+        w = Web("http://x.example", 0, tmp_path, user="u", pw_hash=hash_password("p", iters=1000))
+        w.bridge = b
+        c = TestClient(TestServer(w.app()))
+        await c.start_server()
+        try:
+            await c.post("/_x/login", data={"username": "u", "password": "p"})
+            adm = await (await c.get("/_x/api/admin")).json()
+            assert refreshed == [False]
+            assert adm["gemini_available"] is True
+            assert [row["name"] for row in adm["limits_gemini"]] == ["5 小时", "本周"]
+            assert [row["pct"] for row in adm["limits_gemini"]] == [21, 9]
+            sess = await (await c.get("/_x/api/sessions")).json()
+            assert sess["has_gemini"] is True
+            assert [row["pct"] for row in sess["limits_gemini"]] == [21, 9]
+        finally:
+            await c.close()
+
+    asyncio.run(go())
+
+    quota_js = (Path(__file__).resolve().parents[1] / "src/anzhuo/static/app/quota.js").read_text(encoding="utf-8")
+    program = """
+const assert = require('assert');
+const esc = s => String(s ?? '');
+const $ = () => null;
+const XE = {on() {}};
+const ICON = {chev: '', close: ''};
+let limits = [{name: '本周', pct: 40}], limitsGpt = [{name: '本周', pct: 15}], limitsGemini = [{name: '本周', pct: 9}, {name: '5 小时', pct: 21}];
+let hasGpt = true, hasGemini = false, me = {role: 'admin'}, sel = 1, usageOpen = true, lastKey = '';
+const document = {addEventListener() {}, querySelectorAll() { return []; }};
+""" + quota_js + """
+const groups = quotaGroups();
+assert.deepEqual(groups.map(([who]) => who), ['Codex', 'Gemini']);
+assert.deepEqual(groups[1][1].map(x => x.name), ['5 小时', '本周']);
+"""
+    subprocess.run(["node", "-e", program], check=True, capture_output=True, text=True)

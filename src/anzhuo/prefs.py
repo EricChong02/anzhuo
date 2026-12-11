@@ -53,7 +53,7 @@ def _models() -> tuple:
 
 
 def _efforts() -> tuple:
-    return (("", "跟 Claude Code 设置"), ("low", "低"), ("medium", "中"), ("high", "高"), ("xhigh", "很高"), ("max", "最高"))
+    return (("", "跟引擎默认"), ("low", "低"), ("medium", "中"), ("high", "高"), ("xhigh", "很高"), ("max", "最高"))
 
 
 def _short(limit: int):
@@ -85,9 +85,8 @@ def _folders(v: dict):
 
 FIELDS: list[Field] = [
     Field("split", "分工表", "模型", "split",
-          "新对话没点名模型时，按活的类型选。首选用不了（没装、没密钥、受限账号、文件夹不许发给它）换备选，再不行用 Claude Sonnet",
+          "新对话没点名模型时，按活的类型选。首选用不了（没装、没密钥、文件夹不许发给它）换备选，再不行用 GPT",
           check=_split_check),
-    Field("subagent_model", "子代理", "模型", "select", "对话里派出去帮忙的子代理用哪个模型", options=()),
     Field("default_effort", "思考深度", "模型", "select", "新对话默认想多深；对话里可以单独改", options=()),
     Field("reply_language", "回复语言", "回复", "text", "留空不指定", check=_short(20)),
     Field("extra_instructions", "固定要求", "回复", "textarea", "每个对话都会照做，比如“小改动做完直接提交，不用问我”", check=_short(LONG)),
@@ -95,6 +94,7 @@ FIELDS: list[Field] = [
     Field("folders", "常用文件夹", "文件夹", "folders", "新对话菜单和“新开 短名：…”用它。一行一个：短名 = 路径", check=_folders),
     Field("deepseek_block", "不让 GPT-6 Luna 碰的文件夹", "文件夹", "lines", "一行一个文件夹名（前缀匹配）：在这里面不开 GPT-6 Luna，Luna 对话也读不到"),
     Field("auto_review", "AI 审核危险命令", "安全", "bool", "关着时删文件、git push 这类都等你点“允许”"),
+    Field("turbo_mode", "无限制模式（Turbo）", "安全", "bool", "直接放行 Antigravity 和 Codex 的所有操作，不再经审核员或手动弹窗确认"),
     Field("review_policy", "审核员可以放行的事", "安全", "textarea", "比如“推送到 dev 分支可以放行”", check=_short(LONG), when="auto_review"),
     Field("task_grouping", "按任务自动分类", "自动", "bool", "会把标题、文件夹名和最多 400 字摘要发给模型"),
     Field("task_group_rules", "分类规则", "自动", "textarea", "一行一条，比如“同一门课的各小节都归到课程名下”", check=_short(LONG), when="task_grouping"),

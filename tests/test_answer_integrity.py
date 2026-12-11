@@ -4,10 +4,8 @@ import json
 from types import SimpleNamespace as NS
 
 import pytest
-from claude_agent_sdk import AssistantMessage, TextBlock, ToolUseBlock, ResultMessage
 
 from anzhuo import helpers, thread, translate
-from anzhuo.engines import CLAUDE
 from anzhuo.report import Turn
 from anzhuo.sessions import Job, Session
 
@@ -45,20 +43,6 @@ def test_history_keeps_all_final_blocks_and_messages():
     assert out['updates'] == [{'text': '先查资料', 'before': []}]
     assert out['before'][0]['k'] == 'do'
     assert all(e['k'] != 'say' for e in out['process'])
-
-
-def test_child_cannot_replace_main_answer_and_long_text_is_preserved():
-    text = '完整正文' * 2000
-    class Client:
-        async def query(self, prompt): pass
-        async def receive_messages(self):
-            yield AssistantMessage(content=[TextBlock(text=text)], model='deepseek-flash')
-            yield AssistantMessage(content=[TextBlock(text='助手摘要')], model='deepseek-flash', parent_tool_use_id='child')
-    turn = Turn(started=1)
-    last, _ = asyncio.run(CLAUDE._read(Client(), Session(num=1, name='测试', cwd='/tmp'), Job(text='测试'), turn))
-    assert last == text
-    assert turn.timeline[0]['text'] == text
-    assert turn.timeline[-1]['sub']
 
 
 def test_recorded_canonical_answer_replaces_incomplete_history():

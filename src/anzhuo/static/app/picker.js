@@ -1,18 +1,23 @@
 function composerHTML(ph) {
-  return `<div class="dock"><div style="text-align:center"><button class="jump" id="jump">${ICON.down}最新</button></div><div class="quick" id="quick" hidden></div><div class="composer"><div class="relay" id="relay" hidden></div><div class="hint" id="hint" hidden></div><div class="cwarn" id="warn" hidden></div><div class="thumbs" id="thumbs" hidden></div>
-    <textarea id="ta" rows="1" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(ph)}"></textarea>
-    <div class="row"><button class="icon-btn phone-list" id="phoneList" title="返回对话列表" aria-label="返回对话列表">${ICON.back}</button><label class="icon-btn" title="图片或文件" aria-label="添加图片或文件">${ICON.clip}<input type="file" multiple id="file" hidden></label>
-    <button class="icon-btn phone-keyboard" id="phoneKeyboard" title="收起键盘" aria-label="收起键盘"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="12" rx="2"/><path d="M7 7h1m3 0h1m3 0h1M7 11h10m-8 8 3 3 3-3"/></svg></button><span class="gap"></span><span class="mpw" id="mpw"></span><button class="send" id="send" disabled title="发送">${ICON.up}</button></div></div></div>`;
+  return `<div class="dock"><div class="jump-wrap"><button class="jump" id="jump" title="回到底部" aria-label="回到底部">${ICON.down}</button></div><div class="quick" id="quick" hidden></div><div class="composer"><div class="relay" id="relay" hidden></div><div class="hint" id="hint" hidden></div><div class="cwarn" id="warn" hidden></div><div class="thumbs" id="thumbs" hidden></div>
+    <div class="composer-bar"><button class="icon-btn phone-list" id="phoneList" hidden title="返回对话列表" aria-label="返回对话列表">${ICON.back}</button><label class="icon-btn attach-btn" title="图片或文件" aria-label="添加图片或文件">${ICON.plus}<input type="file" multiple id="file" hidden></label><textarea id="ta" rows="1" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(ph)}"></textarea><button class="icon-btn phone-keyboard" id="phoneKeyboard" title="收起键盘" aria-label="收起键盘"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="12" rx="2"/><path d="M7 7h1m3 0h1m3 0h1M7 11h10m-8 8 3 3 3-3"/></svg></button><button class="send" id="send" disabled title="发送">${ICON.up}</button></div></div></div>`;
 }
 
-// 选模型和思考深度：和 Claude 一样放在输入框里、发送键左边。新对话多一个“自动”：按管理 · 设置里的分工表挑（定方案、开发、简单任务各交给谁）
-let modelOpts = [['opus', 'Claude Opus'], ['sonnet', 'Claude Sonnet'], ['haiku', 'Claude Haiku'], ['fable', 'Claude Fable 5.2'], ['gpt', 'GPT']];
+// 选模型和思考深度：清透玻璃浮岛 + 滑动镜面胶囊 + 远窗光轨深度尺。
+// 新对话：顶部“自动”主角卡 + 各引擎分组；已有对话：只显示当前引擎分组 + 思考深度光轨。
+let modelOpts = [['gpt', 'GPT'], ['gemini', 'Gemini']];
 const EFFORT_OPTS = [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高'], ['max', '最高']];
 let mpOpen = false, mpRedraw = null;
-// 模型按钮只写型号和深度（“Opus 5.5 · 高”）；菜单按 Claude / GPT 分组，哪家额度快用完了就在组名旁标出来。
-// 新对话：自动 + 两家都能选。对话里：只能在同一家里换（Claude 开的不能换 GPT，反之亦然），换了从下一句起生效。
+const MP_SPARK = '<svg viewBox="0 0 24 24"><path d="M12 3l1.7 4.9L18.6 9.6l-4.9 1.7L12 16.2l-1.7-4.9-4.9-1.7 4.9-1.7z"/><path d="M18.8 15.2l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg>';
+const MP_CHECK = '<svg class="ok" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" fill="none" stroke-width="2.2"/></svg>';
+
 function renderModel(st, onPick, isNew) {
   const el = $('#mpw'); if (!el) return;
+  if (!isNew && st.readonly) {
+    mpOpen = false;
+    el.innerHTML = `<span class="mp" style="opacity:.65;cursor:default" title="本机已卸载 Claude，历史对话只读">只读 · Claude</span>`;
+    return;
+  }
   if ([st.model, st.engine_model, st.label].some(v => /luna/i.test(v || ''))) {
     st.model = 'gpt';
     delete st.engine_model;
@@ -20,58 +25,207 @@ function renderModel(st, onPick, isNew) {
   }
   mpRedraw = () => renderModel(st, onPick, isNew);
   const opt = k => (modelOpts.find(m => m[0] === k) || [, ''])[1];
-  const label = k => k === 'auto' ? '自动' : (k === st.model && st.label ? st.label : opt(k) || k || '默认').replace(/^Claude /, '');
+  const findModel = (list, id, fallback) => (list.find(m => m[0] === id) || [, fallback])[1];
+  const label = k => k === 'auto' ? '自动'
+    : k === 'gpt' && st.engine_model && codexModels.length ? findModel(codexModels, st.engine_model, 'GPT')
+    : k === 'gemini' && st.engine_model && geminiModels.length ? findModel(geminiModels, st.engine_model, 'Gemini')
+    : (k === st.model && st.label ? st.label : opt(k) || k || '默认').replace(/^Claude /, '');
   const hot = ls => { const h = ls.filter(l => l.pct >= 80).sort((a, b) => b.pct - a.pct)[0]; return h ? `<span class="mh">${esc(h.name)}已用 ${h.pct}%</span>` : ''; };
-  const fableUse = ls => { const l = ls.find(x => x.name === '本周 Fable'); return l && l.pct != null ? `<span class="mh${l.pct >= 80 ? '' : ' cool'}">本周已用 ${l.pct}%</span>` : ''; };
-  const ok = '<svg class="ok" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10" stroke="currentColor" fill="none" stroke-width="2.2"/></svg>';
-  const row = k => `<button class="mo ${k === st.model ? 'on' : ''}" data-m="${esc(k)}"><span class="tx"><b>${esc(k === 'auto' ? '自动 · 按分工表' : label(k))}${k === 'fable' ? fableUse(limits) : ''}</b></span>${ok}</button>`;
-  // 别家助手（走 ACP 的 Kimi 等）：每家一组、一行；开对话时选，对话里不换
-  const alt = modelOpts.map(m => m[0]).filter(k => !['opus', 'sonnet', 'haiku', 'fable', 'gpt'].includes(k));
-  const altRows = ks => ks.length ? `<div class="lb">其他助手</div>${ks.map(row).join('')}` : '';
-  const claude = modelOpts.map(m => m[0]).filter(k => !['gpt'].includes(k) && !alt.includes(k));
-  if (!isNew && st.model && st.model !== 'gpt' && !alt.includes(st.model) && !claude.includes(st.model)) claude.push(st.model);
-  const gptChat = !isNew && st.model === 'gpt', altChat = !isNew && alt.includes(st.model);
-  const list = isNew ? (me.role === 'admin' ? row('auto') : '') + `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}${modelOpts.some(m => m[0] === 'gpt') ? `<div class="lb">GPT${hot(limitsGpt)}</div>${row('gpt')}` : ''}` + altRows(alt)
-    : gptChat ? `<div class="lb">GPT${hot(limitsGpt)}</div>${row('gpt')}`
-    : altChat ? altRows([st.model])
-    : `<div class="lb">Claude${hot(modelLimits(limits, 'opus'))}</div>${claude.map(row).join('')}`;
-  const ename = (EFFORT_OPTS.find(e => e[0] === st.effort) || [, st.effort === '' ? '默认' : '中'])[1];
-  // 新对话“自动”又没动深度：模型和深度都照分工表，按钮上只写“自动”
-  const head = st.model === 'auto' && !st.effort ? '自动' : `${label(st.model)} · ${ename}`;
-  el.innerHTML = `<button class="mp ${mpOpen ? 'open' : ''}" id="mp" title="模型和思考深度">${esc(head)}${ICON.chev}</button>`
-    + (mpOpen ? `<div class="mmenu">${list}<div class="lb">思考深度</div><div class="seg">${EFFORT_OPTS.map(([k, t]) => `<button class="${k === st.effort ? 'on' : ''}" data-e="${k}">${t}</button>`).join('')}</div></div>` : '');
-  fitModelMenu(el.querySelector('.mmenu'));
+  const fableL = limits.find(x => x.name === '本周 Fable');
+  const fableTag = fableL && fableL.pct != null ? `<span class="mh${fableL.pct >= 80 ? '' : ' cool'}">Fable 已用 ${fableL.pct}%</span>` : '';
+  const claudeHot = hot(modelLimits(limits, 'opus'));
+  const claudeMeta = claudeHot || fableTag ? `<span class="mhs">${claudeHot}${fableTag}</span>` : '';
+
+  const gptItems = (codexModels.length ? codexModels : [['', opt('gpt') || 'GPT']]).map(([id, t]) => ({m: 'gpt', em: id || '', t}));
+  const geminiItems = (geminiModels.length ? geminiModels : [['', opt('gemini') || 'Gemini']]).map(([id, t]) => ({m: 'gemini', em: id || '', t: t.replace(/^Gemini(?:\s+\d+)?\s+/i, '')}));
+  const altAll = modelOpts.map(m => m[0]).filter(k => !['opus', 'sonnet', 'haiku', 'fable', 'gpt'].includes(k));
+  const alt = altAll.filter(k => k !== 'gemini');
+  const claude = modelOpts.map(m => m[0]).filter(k => k !== 'gpt' && !altAll.includes(k));
+  if (!isNew && st.model && st.model !== 'gpt' && !altAll.includes(st.model) && !claude.includes(st.model)) claude.push(st.model);
+
+  const gptCur = () => st.engine_model || (modelOpts.find(m => m[0] === 'gpt') || [])[2] || codexModels[0]?.[0] || '';
+  const geminiCur = () => st.engine_model || geminiDefault || geminiModels[0]?.[0] || '';
+  const isItemOn = it => it.m === 'gpt' ? (st.model === 'gpt' && (!it.em || it.em === gptCur()))
+    : it.m === 'gemini' ? (st.model === 'gemini' && (!it.em || it.em === geminiCur()))
+    : st.model === it.m;
+
+  const groupHTML = (eng, title, meta, items) => {
+    if (!items.length) return '';
+    const idx = items.findIndex(isItemOn);
+    const btns = items.map((it, i) => `<button type="button" class="mp-opt${i === idx ? ' on' : ''}" data-m="${esc(it.m)}"${it.em ? ` data-em="${esc(it.em)}"` : ''}>${esc(it.t)}</button>`).join('');
+    return `<div class="mp-grp" data-g="${esc(eng)}"><div class="mp-gh"><span class="mp-gn"><i class="mp-dot"></i>${esc(title)}</span>${meta}</div>`
+      + `<div class="mp-track${idx >= 0 ? ' has-on' : ''}" style="--n:${items.length};--i:${Math.max(0, idx)}"><span class="mp-thumb" aria-hidden="true"></span>${btns}</div></div>`;
+  };
+  const autoRow = `<button type="button" class="mp-auto${st.model === 'auto' ? ' on' : ''}" data-m="auto"><span class="mp-ic">${MP_SPARK}</span><span class="mp-at"><b>自动</b></span><span class="mp-ck">${MP_CHECK}</span></button>`;
+
+  const gptChat = !isNew && st.model === 'gpt', geminiChat = !isNew && st.model === 'gemini', altChat = !isNew && alt.includes(st.model);
+  const claudeItems = claude.map(k => ({m: k, em: '', t: label(k)}));
+  const altItems = ks => ks.map(k => ({m: k, em: '', t: label(k)}));
+  const groups = isNew
+    ? (me.role === 'admin' ? autoRow : '')
+      + (claudeItems.length ? groupHTML('claude', 'Claude', claudeMeta, claudeItems) : '')
+      + (modelOpts.some(m => m[0] === 'gpt') ? groupHTML('gpt', 'GPT', hot(limitsGpt), gptItems) : '')
+      + (modelOpts.some(m => m[0] === 'gemini') ? groupHTML('gemini', 'Gemini', hot(limitsGemini), geminiItems) : '')
+      + (alt.length ? groupHTML('other', '其他助手', '', altItems(alt)) : '')
+    : gptChat ? groupHTML('gpt', 'GPT', hot(limitsGpt), gptItems)
+    : geminiChat ? groupHTML('gemini', 'Gemini', hot(limitsGemini), geminiItems)
+    : altChat ? groupHTML('other', '其他助手', '', altItems([st.model]))
+    : (claudeItems.length ? groupHTML('claude', 'Claude', claudeMeta, claudeItems) : groupHTML('gpt', 'GPT', hot(limitsGpt), gptItems));
+
+  const effortIdx = () => EFFORT_OPTS.findIndex(([k]) => k === st.effort);
+  const effortLabel = () => { const i = effortIdx(); return i >= 0 ? EFFORT_OPTS[i][1] : (st.effort === '' ? '默认' : '中'); };
+  const shortModelName = raw => {
+    const s = String(raw || '').trim();
+    const cut = s.replace(/^(?:Gemini(?:\s+[\d.]+)?|GPT(?:-[\d.]+)?|Codex|Claude)\s+/i, '').trim();
+    return cut || s;
+  };
+  const headLabel = () => {
+    const main = esc(shortModelName(label(st.model)));
+    if (st.model === 'auto' && !st.effort) return `<span class="mp-main">${main}</span>`;
+    return `<span class="mp-main">${main}</span><span class="mp-sub">${esc(effortLabel())}</span>`;
+  };
+  const curEng = () => engKey(st.model) || (st.model === 'auto' ? 'auto' : '');
+
+  const syncMenu = () => {
+    const mpBtn = $('#mp');
+    if (mpBtn) {
+      const ek = engKey(st.model);
+      if (ek) mpBtn.dataset.engine = ek; else delete mpBtn.dataset.engine;
+      mpBtn.innerHTML = `${headLabel()}${ICON.chev}`;
+    }
+    const m = el.querySelector('.mmenu');
+    if (!m) return;
+    m.dataset.eng = curEng();
+    const autoBtn = m.querySelector('.mp-auto');
+    if (autoBtn) autoBtn.classList.toggle('on', st.model === 'auto');
+    m.querySelectorAll('.mp-track').forEach(track => {
+      const opts = [...track.querySelectorAll('.mp-opt')];
+      let onIdx = -1;
+      opts.forEach((b, i) => {
+        const on = isItemOn({m: b.dataset.m, em: b.dataset.em || ''});
+        b.classList.toggle('on', on);
+        if (on) onIdx = i;
+      });
+      track.classList.toggle('has-on', onIdx >= 0);
+      if (onIdx >= 0) track.style.setProperty('--i', String(onIdx));
+    });
+    const depth = m.querySelector('.mp-depth');
+    if (depth) {
+      const ei = effortIdx(), isDef = ei < 0, pos = isDef ? 0.5 : ei / (EFFORT_OPTS.length - 1);
+      depth.classList.toggle('is-def', isDef);
+      depth.style.setProperty('--p', String(pos));
+      const dv = depth.querySelector('.mp-dv');
+      if (dv) dv.textContent = effortLabel();
+      depth.querySelectorAll('.mp-stop').forEach((s, i) => {
+        s.classList.toggle('lit', !isDef && i <= ei);
+        s.classList.toggle('cur', !isDef && i === ei);
+      });
+      depth.querySelectorAll('.mp-ticks button').forEach((b, i) => b.classList.toggle('on', !isDef && i === ei));
+      const rail = depth.querySelector('.mp-rail');
+      if (rail) {
+        rail.setAttribute('aria-valuenow', String(isDef ? 2 : ei));
+        rail.setAttribute('aria-valuetext', effortLabel());
+      }
+    }
+  };
+
+  const mpEng = engKey(st.model);
+  const wasOpen = !!el.querySelector('.mmenu');
+  const ei0 = effortIdx(), isDef0 = ei0 < 0, p0 = isDef0 ? 0.5 : ei0 / (EFFORT_OPTS.length - 1);
+  const depthHTML = `<div class="mp-depth${isDef0 ? ' is-def' : ''}" style="--p:${p0}">
+    <div class="mp-dh"><span class="mp-dl">思考深度</span><span class="mp-dv">${esc(effortLabel())}</span></div>
+    <div class="mp-rail" role="slider" tabindex="0" aria-label="思考深度" aria-valuemin="0" aria-valuemax="${EFFORT_OPTS.length - 1}" aria-valuenow="${isDef0 ? 2 : ei0}" aria-valuetext="${esc(effortLabel())}">
+      <div class="mp-line"><i class="mp-fill"></i></div>
+      <div class="mp-stops">${EFFORT_OPTS.map((_, i) => `<i class="mp-stop${!isDef0 && i <= ei0 ? ' lit' : ''}${!isDef0 && i === ei0 ? ' cur' : ''}"></i>`).join('')}</div>
+      <span class="mp-orb" aria-hidden="true"></span>
+    </div>
+    <div class="mp-ticks">${EFFORT_OPTS.map(([k, t], i) => `<button type="button" class="${!isDef0 && i === ei0 ? 'on' : ''}" data-e="${k}">${t}</button>`).join('')}</div>
+  </div>`;
+
+  el.innerHTML = `<button class="mp ${mpOpen ? 'open' : ''}" id="mp"${mpEng ? ` data-engine="${mpEng}"` : ''} title="模型和思考深度">${headLabel()}${ICON.chev}</button>`
+    + (mpOpen ? `<div class="mmenu" data-eng="${esc(curEng())}">${groups}${depthHTML}</div>` : '');
+  const menu = el.querySelector('.mmenu');
+  fitModelMenu(menu);
+  if (menu && !wasOpen) menu.classList.add('just-opened');
   $('#mp').onclick = e => { e.stopPropagation(); mpOpen = !mpOpen; renderModel(st, onPick, isNew); };
-  el.querySelectorAll('[data-m],[data-e]').forEach(b => b.onclick = e => {
+  if (!menu) return;
+
+  const commitEffort = idx => {
+    const k = EFFORT_OPTS[Math.max(0, Math.min(EFFORT_OPTS.length - 1, idx))][0];
+    if (st.effort === k) return;
+    st.effort = k;
+    onPick(st);
+    syncMenu();
+  };
+
+  menu.querySelectorAll('[data-m]').forEach(b => b.onclick = e => {
     e.stopPropagation();
-    if (b.dataset.m) { st.model = b.dataset.m; delete st.label; mpOpen = false; } else st.effort = b.dataset.e;
-    onPick(st); renderModel(st, onPick, isNew);
+    st.model = b.dataset.m;
+    delete st.label;
+    if (b.dataset.em) st.engine_model = b.dataset.em; else delete st.engine_model;
+    onPick(st);
+    syncMenu();
   });
+  menu.querySelectorAll('[data-e]').forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    const idx = EFFORT_OPTS.findIndex(([k]) => k === b.dataset.e);
+    if (idx >= 0) commitEffort(idx);
+  });
+
+  // 思考深度光轨：支持任意点点按与平滑拖滑，松手吸附最近档位
+  const rail = menu.querySelector('.mp-rail');
+  if (rail) {
+    const pickAt = clientX => {
+      const r = rail.getBoundingClientRect();
+      if (!r.width) return;
+      const ratio = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+      commitEffort(Math.round(ratio * (EFFORT_OPTS.length - 1)));
+    };
+    let dragging = false;
+    rail.onpointerdown = e => {
+      e.stopPropagation();
+      dragging = true;
+      rail.classList.add('dragging');
+      rail.setPointerCapture?.(e.pointerId);
+      pickAt(e.clientX);
+    };
+    rail.onpointermove = e => { if (dragging) pickAt(e.clientX); };
+    const endDrag = () => { if (dragging) { dragging = false; rail.classList.remove('dragging'); } };
+    rail.onpointerup = endDrag;
+    rail.onpointercancel = endDrag;
+    rail.onkeydown = e => {
+      const cur = effortIdx() < 0 ? 2 : effortIdx();
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); commitEffort(cur - 1); }
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); commitEffort(cur + 1); }
+    };
+  }
 }
-// 以顶栏下沿和可见视口为边界。空间不足时由菜单内部滚动。
+// 模型与思考深度浮岛锚定在顶栏正下方，自动避开左右边界和底部可见视口。
 function fitModelMenu(m) {
   if (!m) return;
   const vv = window.visualViewport;
   const viewportTop = vv?.offsetTop ?? 0;
-  const headerBottom = m.closest('.main')?.querySelector('.head')?.getBoundingClientRect().bottom ?? 0;
-  const top = Math.max(viewportTop, headerBottom) + 8;
-  const bottom = viewportTop + (vv?.height ?? innerHeight) - 8;
+  const headerBottom = m.closest('.main')?.querySelector('.head')?.getBoundingClientRect().bottom ?? 58;
+  const top = Math.max(viewportTop + 8, headerBottom + 4);
+  const bottom = viewportTop + (vv?.height ?? innerHeight) - 12;
+  const avail = Math.max(160, bottom - top);
   if (getComputedStyle(m).position === 'fixed') {
-    m.style.bottom = '';
-    const preferredBottom = m.getBoundingClientRect().bottom;
-    const menuBottom = Math.min(preferredBottom, bottom);
-    if (preferredBottom > bottom) {
-      m.style.bottom = `${parseFloat(getComputedStyle(m).bottom) + preferredBottom - bottom}px`;
-    }
-    m.style.maxHeight = `${Math.max(0, menuBottom - top)}px`;
+    m.style.top = `${top}px`;
+    m.style.bottom = 'auto';
+    m.style.maxHeight = `${avail}px`;
     return;
   }
+  const main = $('#main')?.getBoundingClientRect() || {left: 0, right: innerWidth};
   const anchor = m.parentElement.getBoundingClientRect();
-  const above = anchor.top - 12 - top;
-  const below = bottom - anchor.bottom - 10;
-  const down = below >= m.scrollHeight || below > above;
-  Object.assign(m.style, down ? {top: 'calc(100% + 10px)', bottom: 'auto'} : {top: 'auto', bottom: 'calc(100% + 12px)'});
-  m.style.maxHeight = `${Math.max(0, down ? below : above)}px`;
+  const width = Math.min(336, Math.max(240, main.right - main.left - 24));
+  const shift = Math.min(0, main.right - 12 - (anchor.left + width));
+  Object.assign(m.style, {
+    top: 'calc(100% + 10px)',
+    bottom: 'auto',
+    left: `${shift}px`,
+    right: 'auto',
+    maxHeight: `${avail}px`,
+  });
 }
 const refitOpenModelMenu = () => requestAnimationFrame(() => fitModelMenu($('#mpw .mmenu')));
 window.addEventListener('resize', refitOpenModelMenu);
@@ -82,25 +236,9 @@ document.addEventListener('click', e => { if (mpOpen && !e.target.closest('.mpw'
 function headStatus() {
   const s = sessions.find(x => x.num === sel), el = $('#hst');
   if (!s || !el) return;
-  const box = $('#workStatus');
-  const active = ['running', 'queued', 'awaiting', 'paused', 'error'].includes(s.status);
+  const main = $('#main'), ek = engKey(s.engine);
+  if (main) { if (ek) main.dataset.engine = ek; else delete main.dataset.engine; }
   el.className = s.status;
   el.textContent = s.cwd.split('/').filter(Boolean).pop() || s.cwd;
-  if (!box) return;
-  box.hidden = !active;
-  if (!active) { box.replaceChildren(); delete box.dataset.key; return; }
-  const plan = s.plan || [], label = rowState(s);
-  const key = JSON.stringify([s.status, s.started, label, plan]);
-  if (box.dataset.key === key) return;
-  const wasOpen = !!box.querySelector('details[open]');
-  const hadFocus = box.contains(document.activeElement);
-  box.dataset.key = key;
-  const line = `<span class="work-label">${esc(label)}</span>${elapsedLabel(s)}`;
-  const meter = s.status === 'running' ? `<div class="pbar ${plan.length ? '' : 'pbar-activity'}" aria-hidden="true">${plan.length ? plan.map(step => `<i class="${esc(step.status)}"></i>`).join('') : '<i class="doing"></i>'}</div>` : '';
-  box.innerHTML = '<span class="work-reconnect" role="status">正在重连…</span>' + (plan.length
-    ? `<details ${wasOpen ? 'open' : ''}><summary>${line}${ICON.chev}</summary>${planHTML(plan)}</details>`
-    : `<div class="work-line">${line}</div>`) + meter;
-  box.querySelector('.plan')?.removeAttribute('data-p');
-  if (hadFocus) box.querySelector('summary')?.focus({preventScroll: true});
 }
 

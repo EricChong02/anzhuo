@@ -145,7 +145,7 @@ def test_bridge_dispatch_model_metadata_and_current_conversation(tmp_path,monkey
         assert num==s.num and s.engine=='codex' and s.effort=='high'
         assert job.schedule_id==t['id'] and job.schedule_run_id=='run1' and job.via=='schedule'
         assert b.registry.current==original.num and t['target']==num
-        with pytest.raises(ValueError):b.jobs.create(later(target=original.num,model='gpt'))
+        with pytest.raises(ValueError):b.jobs.create(later(target=original.num,model='gemini'))
         # 即使队列项目已经出队等待全局名额，也必须算忙。
         original.status='queued';assert b.jobs.busy(original.num)
     asyncio.run(go())
@@ -163,9 +163,11 @@ def test_dispatch_through_real_runner_and_mock_model(tmp_path,monkeypatch):
             await asyncio.sleep(0)
             (tmp_path/'executed.txt').write_text(job.text)
             turn.final_text='定时任务测试完成。'
-        async def no_usage():pass
+        async def no_usage(*a,**kw):pass
         monkeypatch.setattr(b.runner,'_run',fake_run)
         monkeypatch.setattr(b.runner,'refresh_usage',no_usage)
+        monkeypatch.setattr(b.runner,'refresh_gemini_usage',no_usage)
+        monkeypatch.setattr(b.runner,'refresh_gpt_usage',no_usage)
         task=b.jobs.create(later())
         await b.schedules.tick(b.jobs.dispatch,b.jobs.busy,now=task['next_at']+1)
         await asyncio.wait_for(b.runner.workers[task['target']],2)
@@ -179,24 +181,33 @@ def test_scheduled_work_uses_classifier_and_quota(tmp_path, monkeypatch):
     router = pytest.importorskip("anzhuo.router")
     from anzhuo.app import Bridge
     from anzhuo.config import Config
-    from anzhuo.engines import CODEX, LUNA
+    from anzhuo.engines import CODEX, get as get_engine
     from test_bridge import FakeDT
 
     async def classify(text, timeout=15):
         return 'work'
     monkeypatch.setattr(router, 'classify_kind', classify)
     monkeypatch.setattr(type(CODEX), 'available', lambda self: True)
+    monkeypatch.setattr(type(get_engine('gemini')), 'available', lambda self: True)
 
     async def go():
         b = Bridge(Config(scratch_root=str(tmp_path/'scratch')), FakeDT(), tmp_path/'data')
-        b.runner.limits_gpt = {'seven_day': (.8, None)}
+        b.runner.limits_gpt = {'seven_day': (.2, None)}
+        b.runner.limits_gemini = {'five_hour': (.1, None)}
         submitted = []
         monkeypatch.setattr(b.runner, 'submit', lambda s, j: submitted.append(s))
-        for model, expected in [('auto', 'codex'), ('deepseek', 'codex'), ('gpt', 'codex'), ('opus', 'claude')]:
+        for model, expected in [('auto', 'gemini'), ('deepseek', 'codex'), ('gpt', 'codex'), ('gemini', 'gemini')]:
             t = b.jobs.create(later(prompt='汇报工作进度', model=model))
             t['run_id'] = model
             await b.jobs.dispatch(t)
             assert submitted[-1].engine == expected
-            if model in ("auto", "deepseek"):
+            if model == "deepseek":
                 assert submitted[-1].model in (None, CODEX.DEFAULT_MODEL)
+        # Gemini 额度告急时，auto 回退到备选 GPT (codex)
+        b.quota.levels['gemini'] = '告急'
+        b.quota.levels['gpt'] = '充足'
+        t = b.jobs.create(later(prompt='汇报工作进度', model='auto'))
+        t['run_id'] = 'auto-fallback'
+        await b.jobs.dispatch(t)
+        assert submitted[-1].engine == 'codex'
     asyncio.run(go())

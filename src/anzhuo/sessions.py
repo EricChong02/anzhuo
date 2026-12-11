@@ -49,7 +49,7 @@ class Session:
     awaiting: str = ""  # 上一轮最后在等你回答（问了什么）；你回了话就清掉
     last_summary: str = ""  # 上一轮你说了什么、它答了什么（各一句），给远窗分派时看
     from_desktop: bool = False  # 接上的是桌面端开的对话（不是远窗新开的）
-    engine: str = "claude"  # claude / codex（用 ChatGPT 自带的 Codex 干活，额度走 ChatGPT 会员）/ ACP 引擎名（kimi…）；能做什么查 engines/
+    engine: str = "codex"  # codex（ChatGPT Codex）/ gemini / kimi（ACP）；历史 claude 对话只读
     codex_file_undo: str = ""
     codex_records: list[str] = field(default_factory=list)  # 分叉继承的轮次记录编号，附件仍用原记录
     codex_pending_hidden: list[str] = field(default_factory=list)
@@ -114,7 +114,7 @@ class Registry:
             return
         raw = json.loads(self.path.read_text())
         known = set(Session.__dataclass_fields__)
-        self.sessions = {int(k): Session(**{f: x for f, x in v.items() if f in known}) for k, v in raw.get("sessions", {}).items()}
+        self.sessions = {int(k): Session(**{f: x for f, x in {"engine": "claude", **v}.items() if f in known}) for k, v in raw.get("sessions", {}).items()}
         for k, v in raw.get("sessions", {}).items():
             if v.get("role") == "router":   # 已移除的“总管”对话（2026-11-20）：收起来，不再置顶
                 self.sessions[int(k)].hidden, self.sessions[int(k)].pinned = True, False
@@ -213,6 +213,8 @@ class Runner:
         self.image_tasks: dict[int, set[asyncio.Task]] = {}
         self.limits_gpt: dict[str, tuple[float, str | None]] = {}  # ChatGPT 会员的 Codex 额度（同上格式）
         self._gpt_usage_at = 0.0
+        self.limits_gemini: dict[str, tuple[float, str | None]] = {}  # Antigravity 的 Gemini 额度（同上格式）
+        self._gemini_usage_at = 0.0
         self.last: dict[int, Turn] = {}  # 每个对话刚做完的那一轮（记录写好前，网页先用它显示）
         self.turns: dict[int, Turn] = {}
         self.limits: dict[str, tuple[float, str | None]] = {}  # 额度：类型 → (已用比例, 何时重置)
@@ -277,7 +279,10 @@ class Runner:
         """这个对话正在做：直接插话给它（返回 -1），它手上这一步做完就看到；否则排队，返回前面还排着几件。"""
         turn = self.turns.get(s.num)
         # 正在压缩的那一轮不插话（插进去可能被压缩吞掉），排到压完之后；能不能插、怎么插由引擎定
-        if (not job.model_override and turn and job.personal == bool(turn.memory_inputs) and turn.accepting and not turn.interrupted and job.text != COMPACT
+        # 真人在同一入口补图或补文字时，每条消息独立判断能否用于记忆。
+        same_human_channel = turn and turn.via == job.via and job.via in ("web", "dingtalk")
+        if (not job.model_override and turn and (same_human_channel or job.personal == bool(turn.memory_inputs))
+                and turn.accepting and not turn.interrupted and job.text != COMPACT
                 and turn.request != _request_title(Job(text=COMPACT))
                 and (steer := engines.get(s.engine).steer(self, s, turn, job)) is not None):
             turn.injected += 1
@@ -432,7 +437,7 @@ class Runner:
                 if s.unsent:
                     job.text = f"{s.unsent}\n\n{job.text}"
                     s.unsent = ""
-                started_before = s.claude_id
+                started_before = s.claude_id or s.codex_id or s.acp_id
                 try:
                     if self.controls_native_memory:
                         job.manage_native_memory = await self.controls_native_memory(s.owner)
@@ -463,9 +468,11 @@ class Runner:
                     self.finishing.add(num)   # 结果还没处理完（查额度、通知）：仍算在忙
                     self.turns.pop(num, None)
                     self.live.pop(num, None)
-                    if (turn.is_error and s.claude_id == started_before and not turn.final_text
-                            and not re.search(r"hit your .{0,20}limit", turn.error)):   # 撞额度时它其实收到了，恢复后说“继续”就行
-                        s.unsent = job.text  # Claude 一个字都没收到，下次一起带上
+                    native_now = s.claude_id or s.codex_id or s.acp_id
+                    received = any(e.get("kind") in ("think", "do", "say") for e in turn.timeline) or bool(turn.steps or turn.final_text)
+                    if (turn.is_error and native_now == started_before and not received
+                            and not re.search(r"hit your .{0,20}limit|拒绝了这个请求|回复太长|工具调用次数", turn.error)):   # 撞额度或引擎已处理时不重发
+                        s.unsent = job.text  # 助手一个字都没收到，下次一起带上
                     s.status = "error" if turn.is_error else "idle"
                     s.updated = time.time()
                     if turn.changed_files or turn.commands or turn.images or turn.files:
@@ -493,7 +500,7 @@ class Runner:
         """跑一轮：交给这个对话的引擎（engines/）。测试里常替换掉它当假 AI。"""
         eng = engines.get(s.engine)
         if s.root and not eng.fenced_ok:
-            raise RuntimeError("受限账号只能用 Claude")
+            raise RuntimeError("本机已卸载 Claude，受限账号暂不可用")
         await eng.run(self, s, job, turn)
 
 
@@ -530,26 +537,22 @@ class Runner:
         if got := await rate_limits():
             self.limits_gpt = got
 
-    async def refresh_usage(self, force: bool = False) -> None:
-        """用本机 Claude Code 的 /usage 查订阅额度（不调模型、不耗额度）；2 分钟内不重复查。"""
-        if not force and time.time() - self._usage_at < 120:
+    async def refresh_gemini_usage(self, force: bool = False) -> None:
+        """Antigravity（Gemini）的额度：用 agy -p /usage 查，2 分钟内不重复读。"""
+        if not force and time.time() - self._gemini_usage_at < 120:
             return
+        self._gemini_usage_at = time.time()
+        from .acp import gemini_rate_limits
+        if got := await gemini_rate_limits():
+            self.limits_gemini = got
+
+    async def refresh_usage(self, force: bool = False) -> None:
+        """Claude 已卸载：不再调用 claude -p /usage，清空残留读数。"""
         self._usage_at = time.time()
-        try:
-            env = os.environ.copy()
-            # 服务令牌只让 /usage 返回会话统计。本机登录才会返回订阅额度。
-            env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-            proc = await asyncio.create_subprocess_exec(
-                str(_cli_path()), "-p", "/usage", cwd=str(Path.home()), env=env,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            out, _ = await asyncio.wait_for(proc.communicate(), 60)
-            if got := parse_usage(out.decode(errors="replace")):
-                self.limits = got   # 成功读取后替换，避免已消失的窗口残留旧读数
-        except Exception:  # noqa: BLE001 - 查不到额度不影响报告
-            log.debug("查额度失败", exc_info=True)
+        self.limits = {}
 
     async def _delegate_code(self, s: Session, turn: Turn, args: dict) -> dict:
-        if s.root or s.owner != 'admin' or s.engine != 'claude' or turn.interrupted:
+        if s.root or s.owner != 'admin' or s.engine not in ('claude', 'gemini') or turn.interrupted:
             return {'state': 'skipped', 'error': '当前对话不能委派代码'}
         from .code_delegate import CodeDelegator
         if not hasattr(self, 'code_delegate'):
@@ -635,8 +638,7 @@ _MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct N
 
 
 def _cli_path() -> Path:
-    import claude_agent_sdk
-    return Path(claude_agent_sdk.__file__).parent / "_bundled" / ("claude.exe" if os.name == "nt" else "claude")
+    raise FileNotFoundError("本机已卸载 Claude 与 claude-agent-sdk")
 
 
 def _reset_cn(text: str) -> str | None:

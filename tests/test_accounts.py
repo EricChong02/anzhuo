@@ -18,7 +18,7 @@ from anzhuo.web import hash_password
 def _bridge(tmp_path):
     b = Bridge(Config(client_id="t", allowed_user_ids=["me"], scratch_root=str(tmp_path / "scratch")), NS(secret="x"),
                tmp_path / "data")
-    root = tmp_path / "remote-window"
+    root = tmp_path / "anzhuo"
     b.web.base = "http://x.example"
     b.web.accounts = {"admin": {"role": "admin", "root": "", "hash": hash_password("demo-admin-test", iters=1000)},
                       "user": {"role": "user", "root": str(root), "share": 0.2, "hash": hash_password("demo-guest-test", iters=1000)}}
@@ -92,67 +92,28 @@ def test_user_starts_in_own_folder_and_quota(tmp_path):
         b.runner.submit = lambda s, job: got.append((s, job)) or 0
         cu = await _login(b, "user", "demo-guest-test")
         try:
-            r = await (await cu.post("/_x/api/send", json={"text": "整理一下", "folder": "Projects", "model": "gpt"})).json()
-            s = b.registry.get(r["num"])
-            assert s.owner == "user" and s.root == str(root) and Path(s.cwd) == root and s.engine == "claude" and not s.add_dirs
-            assert b.registry.current == a.num   # 钉钉那边的“当前对话”不会变成 user 的
-            # 不能往主账号的对话里说话
-            assert (await cu.post("/_x/api/send", json={"num": a.num, "text": "hi"})).status == 404
-            # 附件存进它自己的文件夹
-            await (await cu.post("/_x/api/send", json={"num": s.num, "text": "看看",
-                                                     "files": [{"name": "a.txt", "data": "data:text/plain;base64,aGk="}]})).json()
-            assert b.registry.current == a.num   # user 新开的对话不会变成 admin 的当前对话
-            assert (root / "收到的附件").is_dir() and any((root / "收到的附件").iterdir())
-            # 本周用了主账号周额度的 25%（比例：每 $1 = 1%）→ 超过 1/5，不能再开始
+            # 本机已卸载 Claude，受限账号暂不允许发消息，且不会改动主账号当前对话
+            r = await cu.post("/_x/api/send", json={"text": "整理一下", "folder": "Projects", "model": "gpt"})
+            assert r.status == 403 and not got
+            assert b.registry.current == a.num
+            assert (await cu.post("/_x/api/send", json={"num": a.num, "text": "hi"})).status == 403
+            # 受限账号本周额度计算与展示仍正常
             now = time.time()
             b.runner.limits = {"seven_day": (0.3, time.strftime("%-m月%-d日 %H:%M", time.localtime(now + 86400)))}
             rows = [{"t": now - 3000, "owner": "admin", "num": a.num, "engine": "claude", "cost": 1, "limits": {"seven_day": 5}},
-                    {"t": now - 2000, "owner": "user", "num": s.num, "engine": "claude", "cost": 25, "limits": {"seven_day": 30}}]
+                    {"t": now - 2000, "owner": "user", "num": u.num, "engine": "claude", "cost": 25, "limits": {"seven_day": 30}}]
             b.web.usage_path.parent.mkdir(parents=True, exist_ok=True)
             b.web.usage_path.write_text("".join(json.dumps(x) + "\n" for x in rows))
             mine = await (await cu.get("/_x/api/sessions")).json()
             assert mine["limits"][0]["pct"] == 125 and mine["limits_gpt"] == []
-            r = await cu.post("/_x/api/send", json={"num": s.num, "text": "再来"})
-            assert r.status == 429 and "额度" in (await r.json())["error"]
+            assert "额度" in b.web.over_quota("user")
         finally:
             await cu.close()
     asyncio.run(go())
 
 
-def test_fence_hook_and_settings(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    root = home / "remote-window"
-    (home / "Projects").mkdir(parents=True)
-    (home / ".ssh").mkdir()
-    root.mkdir()
-    (root / "a.txt").write_text("x")
-    (home / "outside-link").symlink_to(home / "Projects")
-    (root / "sneaky").symlink_to(home / "Projects")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    from anzhuo.engines import CLAUDE
-    s = Session(num=1, name="x", cwd=str(root), owner="user", root=str(root))
-    hook = CLAUDE.fence(s)
-    run = lambda name, args: asyncio.run(hook({"tool_name": name, "tool_input": args}, "id", None))
-    assert run("Read", {"file_path": str(root / "a.txt")}) == {}
-    assert run("Read", {"file_path": "a.txt"}) == {}   # 相对路径按工作文件夹算
-    assert run("Bash", {"command": "ls"}) == {}         # 命令靠沙箱管
-    for name, args in [("Read", {"file_path": str(home / "Projects/x")}), ("Read", {"file_path": "../Projects/x"}),
-                       ("Read", {"file_path": str(root / "sneaky/x")}), ("Glob", {"pattern": str(home) + "/**/*.md"}),
-                       ("Grep", {"pattern": "a", "path": str(home)}), ("Edit", {"file_path": "~/.zshrc"}),
-                       ("mcp__anzhuo__send_files", {"paths": [str(home / "Projects/x")]}),
-                       ("mcp__anzhuo__send_images", {"paths": [str(root / "sneaky/x")]}),
-                       ("CronCreate", {}), ("mcp__anzhuo__generate_images", {}), ("Skill", {})]:
-        out = run(name, args)
-        assert out["hookSpecificOutput"]["permissionDecision"] == "deny", (name, args)
-    opts = CLAUDE.fence_options(s)
-    deny = json.loads(opts["settings"])["permissions"]["deny"]
-    assert opts["sandbox"]["enabled"] and opts["sandbox"]["allowUnsandboxedCommands"] is False
-    assert f"Read(/{home}/Projects/**)" in deny and f"Edit(/{home}/.ssh)" in deny
-    assert not any(str(root) in d for d in deny)
-
-
 def test_usage_rows_and_summary():
-    s = Session(num=3, name="做课", cwd="/x")
+    s = Session(num=3, name="做课", cwd="/x", engine="claude")
     t = Turn(started=time.time(), request="改第 3 屏", ended=time.time())
     t.usage = {"cost": 0.42, "models": {"claude-opus-5-5": {"inputTokens": 10, "outputTokens": 200, "cacheReadInputTokens": 5000,
                                                               "cacheCreationInputTokens": 300}}}
@@ -305,40 +266,3 @@ def test_rate_does_not_count_end_of_turn_cost_twice(tmp_path):
     spend.buckets={};spend._idx=None
     assert usage.rate(rows,0,spend)==1  # 本机记录缺失时才整体退回对话口径
 
-
-def test_fence_read_dirs_tools_and_private_tmp(tmp_path, monkeypatch):
-    """2026-11-21：受限账号可只读课标目录和本机工具链，临时文件有自己的目录；写仍只限自己的文件夹。"""
-    home = tmp_path.resolve() / "home"
-    root = home / "Projects/04/work/course"
-    std = home / "Projects/05/课标"
-    for d in (root, std, home / "Projects/05/私人", home / "Projects/04/other", home / ".local/bin",
-              home / ".local/share/node", home / ".local/share/anzhuo", home / ".ssh"):
-        d.mkdir(parents=True)
-    (std / "a.md").write_text("x")
-    tmp = tmp_path.resolve() / "rwtmp"
-    tmp.mkdir()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setenv("HOME", str(home))
-    from anzhuo.engines import CLAUDE
-    from anzhuo.engines import fence as fm
-    assert fm.read_dirs({"read_dirs": [str(std), str(home / "nope"), 3]}) == [std.resolve()]
-    s = Session(num=1, name="x", cwd=str(root), owner="jll", root=str(root))
-    hook = CLAUDE.fence(s, [std], tmp)
-    run = lambda name, args: asyncio.run(hook({"tool_name": name, "tool_input": args}, "id", None))
-    deny = lambda out: out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
-    assert run("Read", {"file_path": str(std / "a.md")}) == {} and run("Grep", {"pattern": "x", "path": str(std)}) == {}
-    assert run("Read", {"file_path": str(tmp / "b.png")}) == {} and run("Write", {"file_path": str(tmp / "c.py")}) == {}
-    assert deny(run("Edit", {"file_path": str(std / "a.md")})) and deny(run("Write", {"file_path": str(std / "n.md")}))
-    assert deny(run("Read", {"file_path": str(home / "Projects/05/私人/x")}))
-    assert deny(run("Read", {"file_path": "/tmp/claude-501/x.png"}))
-    opts = CLAUDE.fence_options(s, [std], tmp)
-    rules = json.loads(opts["settings"])["permissions"]["deny"]
-    reads = {r for r in rules if r.startswith("Read(")}
-    assert f"Read(/{home}/Projects/05/私人)" in reads and f"Read(/{home}/Projects/04/other)" in reads
-    assert f"Read(/{home}/.ssh)" in reads and f"Read(/{home}/.local/share/anzhuo)" in reads
-    assert not any(str(std) in r or str(root) in r or "/.local/bin" in r or "/.local/share/node" in r for r in reads)
-    assert f"Edit(/{home}/Projects/05)" in rules and f"Edit(/{home}/.local)" in rules   # 只读的照样不能写
-    fs = opts["sandbox"]["filesystem"]
-    assert fs["allowWrite"] == [str(tmp)] and str(fm.TMP_BASE) in fs["denyRead"]
-    assert any(d.startswith("/private/tmp/claude-") for d in fs["denyRead"])
-    assert fm.private_tmp("j/../x") == fm.TMP_BASE / "j____x"

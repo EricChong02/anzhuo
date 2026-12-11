@@ -44,6 +44,7 @@ class Turn:
     compacted: bool = False
     translated: str = ""  # 原文有大段英文时，谁译成了中文（DeepSeek / Haiku）
     partial: str = ""  # 正在写的那段回复（边写边给网页看；写完进 timeline 后清空）
+    partial_thought: str = ""  # 正在进行的思考流（ACP/Gemini 实时路标；段末进 timeline 后清空）
     reviews: list = field(default_factory=list)  # 审核员替你判断过的危险命令：{"allow", "what", "why", "cmd"}
     plan: list = field(default_factory=list)  # 这件事拆成的几步：{text, status: pending/doing/done}
     agent_tools: dict = field(default_factory=dict)  # tool_use_id → 助手名称、模型或命令类型

@@ -35,7 +35,11 @@ function takeFile(url, name, onp) {
   if (!task) {
     const ac = new AbortController(), row = document.createElement('div');
     const open = document.createElement('button'), close = document.createElement('button');
-    open.className = 'transfer-open'; close.textContent = '×';
+    const nm = document.createElement('span'), st = document.createElement('span');
+    open.className = 'transfer-open'; nm.className = 'tname'; st.className = 'tstate';
+    nm.textContent = name;
+    open.append(nm, st);
+    close.textContent = '×';
     close.setAttribute('aria-label', '取消取文件或移除已完成文件');
     row.append(open, close); transferShelf.appendChild(row);
     task = {listeners: new Set(), got: 0, total: 0, row, ac};
@@ -46,13 +50,13 @@ function takeFile(url, name, onp) {
     };
     close.onclick = forget;
     open.onclick = () => viewFile(url, name, true);
-    open.textContent = '正在取：' + name;
+    st.textContent = '· 正在取…';
     task.promise = fetchFile(url, (got, total) => {
       task.got = got; task.total = total;
-      open.textContent = name + ' · ' + (total ? Math.floor(got * 100 / total) + '%' : size(got));
+      st.textContent = '· ' + (total ? Math.floor(got * 100 / total) + '%' : size(got));
       task.listeners.forEach(fn => fn(got, total));
     }, ac.signal).then(blob => {
-      open.textContent = name + ' · 已就绪，点此分享';
+      st.textContent = '· 已就绪，点此分享';
       // 仅短时保留原件，避免大文件长期占内存。
       task.timer = setTimeout(forget, 5 * 60 * 1000);
       return blob;
@@ -82,10 +86,12 @@ function bindOriginalShare(button, file) {
 async function viewFile(url, name, shareOnly = false) {
   const el = document.createElement('div'); el.className = 'lightbox fv';
   el.innerHTML = `<span class="nm">${esc(name)}</span><button class="sh" hidden>分享</button><button class="x" aria-label="关闭"><b>×</b>完成</button><div class="tip">正在取文件…</div>`;
-  document.body.appendChild(el); history.pushState({lb: 1}, '', location.hash || location.pathname);
+  const pushHist = !isAppleTouch();
+  const closeLb = () => { if (pushHist) history.back(); else el.remove(); };
+  document.body.appendChild(el); if (pushHist) history.pushState({lb: 1}, '', location.hash || location.pathname);
   let u = '';
   let transfer;
-  el.querySelector('.x').onclick = () => history.back();
+  el.querySelector('.x').onclick = closeLb;
   new MutationObserver((_, ob) => { if (!el.isConnected) { if (transfer) transfer.detach(); el.querySelectorAll('audio,video').forEach(a => { a.pause(); a.removeAttribute('src'); a.load(); }); if (u) URL.revokeObjectURL(u); ob.disconnect(); } }).observe(document.body, {childList: true});
   const nativeURL = new URL(url, location.href);
   nativeURL.searchParams.set('download', '1');
@@ -161,7 +167,9 @@ function viewImage(list, at = 0) {
   const el = document.createElement('div'); el.className = 'lightbox';
   el.innerHTML = `<img src="${esc(list[i])}" draggable="false"><button class="x" aria-label="关闭"><b>×</b>关闭</button>`
     + (many ? `<span class="cnt"></span><button class="nav prev" aria-label="上一张">‹</button><button class="nav next" aria-label="下一张">›</button>` : '');
-  document.body.appendChild(el); history.pushState({lb: 1}, '', location.hash || location.pathname);
+  const pushHist = !isAppleTouch();
+  const closeLb = () => { if (pushHist) history.back(); else el.remove(); };
+  document.body.appendChild(el); if (pushHist) history.pushState({lb: 1}, '', location.hash || location.pathname);
   const img = el.querySelector('img');
   let sc = 1, tx = 0, ty = 0, start = null, lastTap = 0, moved = false, closeTimer = 0, sliding = false;
   const W = () => innerWidth / 2, H = () => innerHeight / 2;
@@ -216,17 +224,17 @@ function viewImage(list, at = 0) {
     const t = e.changedTouches[0], now = Date.now();
     if (now - lastTap < 300) { clearTimeout(closeTimer); zoomAt(sc > 1 ? 1 : 2.5, t.clientX, t.clientY); apply(true); lastTap = 0; e.preventDefault(); return; }
     lastTap = now;
-    if (e.target.closest('.x')) { e.preventDefault(); return history.back(); }
+    if (e.target.closest('.x')) { e.preventDefault(); return closeLb(); }
     if (e.target.closest('.nav')) return;
     // 点在图片外面（没放大时）：等一下确认不是双击，就关掉
-    if (sc === 1 && e.target !== img) { e.preventDefault(); clearTimeout(closeTimer); closeTimer = setTimeout(() => { if (sc === 1) history.back(); }, 300); }
+    if (sc === 1 && e.target !== img) { e.preventDefault(); clearTimeout(closeTimer); closeTimer = setTimeout(() => { if (sc === 1) closeLb(); }, 300); }
   });
   el.addEventListener('wheel', e => { e.preventDefault(); zoomAt(sc * (e.deltaY < 0 ? 1.15 : 1 / 1.15), e.clientX, e.clientY); apply(false); }, {passive: false});
   el.addEventListener('dblclick', e => { if (e.target.closest('.nav')) return; clearTimeout(closeTimer); zoomAt(sc > 1 ? 1 : 2.5, e.clientX, e.clientY); apply(true); });
   el.onclick = e => {
-    if (e.target.closest('.x')) return history.back();
+    if (e.target.closest('.x')) return closeLb();
     if (e.target.closest('.nav') || e.target === img || sc > 1) return;
-    clearTimeout(closeTimer); closeTimer = setTimeout(() => { if (sc === 1) history.back(); }, 320);   // 等等看是不是双击
+    clearTimeout(closeTimer); closeTimer = setTimeout(() => { if (sc === 1) closeLb(); }, 320);   // 等等看是不是双击
   };
 }
 document.addEventListener('click', e => {

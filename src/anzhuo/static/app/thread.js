@@ -1,3 +1,4 @@
+let justOpenedProc = '', prevMotionSession = null;
 // 进行中用了多久：按秒走，每秒自己跳（不用等服务器）
 const dur = sec => { sec = Math.max(0, Math.floor(sec)); return sec < 60 ? `${sec} 秒` : `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`; };
 setInterval(() => { document.querySelectorAll('.tick').forEach(t => { t.textContent = dur(Date.now() / 1000 - +t.dataset.t0); }); tickSilence(); }, 1000);
@@ -71,6 +72,7 @@ function renderThread(d) {
   const srvPend = d.items.filter(i => i.who === 'you' && i.pending).map(i => i.text.trim());
   const inSrv = t => srvPend.some(x => x.startsWith(t.slice(0, 40)) || t.startsWith(x.slice(0, 40)));
   pending[d.num] = (pending[d.num] || []).filter(p => !(sayCount(p.text.trim()) > (p.base || 0)));   // 比发出时多出一条才算进了记录，同一句话再发不会被旧的那条顶替
+  if (typeof reconcileDeliveredDraft === 'function') reconcileDeliveredDraft(d.num, sayCount);
   const localShow = pending[d.num].filter(p => !inSrv(p.text.trim()));
   d.items.forEach(i => { if (i.pending && !(i.imgs || []).length && localImgs.has(i.text.trim())) i.local = localImgs.get(i.text.trim()); });
   d = {...d, items: d.items.flatMap(saSplit)};
@@ -119,10 +121,9 @@ function renderThread(d) {
       const pid = d.num + ':p' + idx, op = openProc.has(pid), thinks = it.process.filter(e => e.k === 'think').length;
       return `<div class="process-summary"><button class="ptog ${op ? 'open' : ''}" data-p="${pid}">${ICON.chev}<span class="process-title">工作过程 · ${it.steps} 步${thinks ? ' · 含思考' : ''}</span></button>${elapsed}</div>${op ? procHTML(it.process, pid, it.tid) : ''}`;
     })() : elapsed ? `<div class="process-summary time-only">${elapsed}</div>` : '';
-    // 回复底部只保留模型与交付信息；耗时放在工作过程右侧
-    const facts = [it.model_label ? it.model_label.replace(/^Claude /, '') : '', it.nfiles ? `改 ${it.nfiles} 个文件` : '', (it.images || []).length ? `${it.images.length} 张图` : '',
-      (it.files || []).length ? `${it.files.length} 个文件给你` : ''].filter(Boolean);
-    const btns = `<span class="ibs">${ib('copy', '复制')}${it.historical ? ib('bring', '带给当前会话') : it.end ? ib('fork', '分叉') : ''}${it.tid || it.end ? ib('listen', '朗读') : ''}</span>`;
+    // 回复底部只保留模型名称，去掉多余的文件与图片统计碎字
+    const facts = it.model_label ? [it.model_label.replace(/^Claude /, '')] : [];
+    const btns = `<span class="ibs">${ib('copy', '复制')}${it.historical ? ib('bring', '带给当前会话') : it.end ? ib('fork', '分叉') : ''}${it.tid || it.end ? ib('listen', '朗读') : ''}${ib('share', '分享对话')}</span>`;
     return progressMessages(it.updates, key, it.tid, it.update_steps) + segmentProcess(it.before, `${key}:before`, it.tid)
       + `<div class="cl"${row} data-i="${idx}">${imgs}<div class="md">${md(it.text)}</div>${files}${proc}
       <div class="acts">${btns}${facts.length ? `<span class="facts">${facts.join(' · ')}</span>` : ''}${acts}</div></div>`;
@@ -130,8 +131,11 @@ function renderThread(d) {
   h += localShow.map(p => `<div class="you pending">${youImgs(p.imgs || [])}${esc(p.text === '[图片]' && (p.imgs || []).length ? '' : p.text)}</div>`
     + `<div class="ymeta"><span class="${p.acked ? '' : 'sending'}">${p.acked ? (Date.now() - p.t > 30000 && !d.live ? '没开工' : '已送到') : p.quick ? '3 秒后发出' : '发送中…'}</span></div>`).join('');
   if (!d.items.length && !d.live && !localShow.length) h = '<div class="note">这个对话还没有内容</div>';
+  if (!d.live) { partialThought = ''; partialThoughtWait = false; }
   if (d.live) {
     const L = d.live;
+    if (L.thought !== undefined) partialThought = L.thought || '';
+    if (L.thought_wait !== undefined) partialThoughtWait = !!L.thought_wait;
     h += progressMessages(L.updates, `${d.num}:live`);
     if (L.answer) h += `<div class="cl live-answer"><div class="md">${md(L.answer)}</div></div>`;
     if (L.compact) h += `<div class="live"><div class="lh"><i class="spin"></i><span>正在压缩上下文 · 大约一分钟</span></div></div>`;
@@ -148,12 +152,16 @@ function renderThread(d) {
         ? `<button class="pbar" data-p="plan" aria-expanded="${popen}" aria-label="${popen ? '收起步骤' : '看全部步骤'}">${plan.map(x => `<i class="${x.status}"></i>`).join('')}</button>`
         : '<div class="pbar pbar-activity" role="progressbar" aria-label="任务进行中"><i class="doing" aria-hidden="true"></i></div>';
       const pop = openProc.has('live');
+      const hasLiveThought = !!partialThought;
+      const liveMark = partialThought ? thoughtLandmark(partialThought) : '';
       const commandsOpen = !!$(`#col .live[data-session="${d.num}"] .command-jobs[open]`);
-      h += `<div class="live" data-session="${d.num}"><div class="lh"><i class="spin"></i><span class="lt">${esc(head)}</span><button class="stop" id="stop">${ICON.stop}停止</button></div>
+      const hasProc = (L.process || []).length > 0;
+      h += `<div class="live" data-session="${d.num}"><div class="lh"><i class="spin"></i><span class="lt">${esc(head)}</span></div>
       <div class="lsub">${at}<b class="tick" data-t0="${t0}">${dur(L.elapsed ?? L.minutes * 60)}</b>${L.injected ? ` · 插话 ${L.injected} 次` : ''}</div>
+      <button class="lthought ${pop ? 'open' : ''}" data-p="live" type="button"${liveMark ? '' : ' hidden'}>${ICON.bulb}<span class="lth-t">${esc(liveMark)}</span><span class="lth-ar">${ICON.chev}</span></button>
       ${progress}${popen ? planHTML(plan) : ''}
       <div class="silence" data-t0="${Date.now() / 1000 - (L.idle || 0)}"></div>${agentsHTML(L.agents || [], commandsOpen)}
-      ${(L.process || []).length ? `<button class="ptog ${pop ? 'open' : ''}" data-p="live">${ICON.chev}看过程 · ${L.process.length} 条</button>${pop ? procHTML(L.process, 'live') : ''}` : ''}</div>`;
+      ${hasProc ? `<button class="ptog ${pop ? 'open' : ''}" data-p="live">${ICON.chev}看过程 · ${L.process.length} 条</button>` : ''}${pop && (hasProc || hasLiveThought) ? procHTML(L.process || [], 'live') : ''}</div>`;
     }
   }
   const restQ = (d.queue || []).filter(q => !shownQ.has(q));
@@ -169,7 +177,26 @@ function renderThread(d) {
   setTimeout(showPartial);
   const pos = {};
   document.querySelectorAll('.live .plist[data-pid]').forEach(x => { pos[x.dataset.pid] = {top: x.scrollTop, end: x.dataset.reading !== '1' && scrollGap(x) < 4, reading: x.dataset.reading}; });
+  const sameS = prevMotionSession === d.num;
+  const hadLive = !!$('#col .live'), hadConfirm = !!$('#col .confirm'), hadLimit = !!$('#col .limit');
+  const prevYw = document.querySelectorAll('#col .yw').length;
   updateThreadRows($('#col'), h);
+  if (sameS) {
+    if (!hadLive) $('#col .live')?.classList.add('just-entered');
+    if (!hadConfirm) $('#col .confirm')?.classList.add('just-entered');
+    if (!hadLimit) $('#col .limit')?.classList.add('just-entered');
+    const yws = document.querySelectorAll('#col .yw');
+    if (yws.length > prevYw) yws[yws.length - 1].classList.add('just-entered');
+  }
+  prevMotionSession = d.num;
+  if (justOpenedProc) {
+    const selProc = justOpenedProc === 'plan' ? '#col .plan[data-p="plan"]' : `#col .plist[data-pid="${CSS.escape(justOpenedProc)}"]`;
+    document.querySelector(selProc)?.classList.add('just-opened');
+    justOpenedProc = '';
+  }
+  showThought();
+  renderMermaid($('#col'));
+  renderMath($('#col'));
   document.querySelectorAll('.live .plist[data-pid]').forEach(x => { const p = pos[x.dataset.pid];
     if (p && p.reading) x.dataset.reading = p.reading;
     x.scrollTop = p && !p.end ? p.top : x.scrollHeight;
@@ -192,7 +219,8 @@ function renderThread(d) {
     b.innerHTML = '<i class="spin"></i>' + (allow ? '允许' : '不允许');
     await api('confirm/' + sel, {allow}).catch(() => {}); lastKey = ''; loadThread();
   });
-  document.querySelectorAll('.ptog, .plan[data-p], .pbar[data-p]').forEach(b => b.onclick = () => { const k = b.dataset.p; openProc.has(k) ? openProc.delete(k) : openProc.add(k);
+  document.querySelectorAll('.ptog, .lthought[data-p], .plan[data-p], .pbar[data-p]').forEach(b => b.onclick = () => { const k = b.dataset.p;
+    if (openProc.has(k)) openProc.delete(k); else { openProc.add(k); justOpenedProc = k; }
     anchor = {sel: `.${b.classList[0]}[data-p="${CSS.escape(k)}"]`, top: b.getBoundingClientRect().top}; stick = false; lastKey = ''; renderThread(d); });
   document.querySelectorAll('.pt[data-c], .pd[data-c]').forEach(c => c.onclick = () => {
     const k = c.dataset.c; c.classList.toggle('clamp') ? unclamp.delete(k) : unclamp.add(k); });
@@ -216,7 +244,7 @@ function renderThread(d) {
       else forkAt(d, prevEnd(i) || '', text);
     } else if (c) {
       const it = d.items[+c.dataset.i];
-      if (act === 'copy') copyBtn(b, it.text); else if (act === 'listen') speechPlayer.start({...d, num: it.source_num || d.num}, it); else forkAt(d, it.end, '');
+      if (act === 'copy') copyBtn(b, it.text); else if (act === 'listen') speechPlayer.start({...d, num: it.source_num || d.num}, it); else if (act === 'share') openShareDialog(d.num); else forkAt(d, it.end, '');
     }
   });
   document.querySelectorAll('.relaygo').forEach(b => b.onclick = () => openSession(+b.dataset.n));
@@ -227,15 +255,17 @@ function renderThread(d) {
   const currentSession = sessions.find(x => x.num === d.num) || {};
   const approve = (lastReply.match(/批准本会话编辑：[^\n`]+/g) || []);
   const yesNo = /(吗|么|是否|要不要|对不对|行不行|可不可以|好不好|对吧)[？?]\s*$/.test((d.awaiting || '').trim());
-  // 按它最后说的给几个最可能的回答：批准编辑、是 / 不是、好的 / 按推荐、做完顺口的建议、停了或出错了就“继续”
+  const ghostSuggest = !d.live && !d.decision && !d.limit && !d.readonly && !approve.length
+    && d.suggested_reply && (!d.awaiting || d.awaiting_kind === 'suggest') ? d.suggested_reply : '';
+  // 按它最后说的给几个最可能的回答：批准编辑、是 / 不是、好的 / 按推荐、停了或出错了就“继续”；长句预测收进输入框浅灰预填
   const quick = d.live || d.decision || d.limit ? []
     : approve.length ? [[`批准（${approve.length} 处）`, approve.join('\n')], ['先不改', '先不改']]
-    : d.suggested_reply && (!d.awaiting || d.awaiting_kind === 'suggest') ? [[d.suggested_reply, d.suggested_reply, true]]
+    : ghostSuggest ? []
     : d.awaiting_kind === 'suggest' ? [['好，做吧', '好，做吧'], ['不用了', '不用了']]
     : d.awaiting && yesNo ? [['是', '是'], ['不是', '不是'], ['先不做', '先不做']]
     : d.awaiting ? [['好的', '好的'], ['就按你推荐的', '就按你推荐的'], ['先不做', '先不做']]
     : currentSession.status === 'error' || /\[Request interrupted|已停下|停下了/.test(lastReply.slice(-80)) ? [['继续', '继续']] : [];
-  const canDismiss = !d.live && !d.limit && (d.awaiting || currentSession.status === 'error');
+  const canDismiss = !d.live && !d.limit && ((d.awaiting && (!ghostSuggest || d.awaiting_kind !== 'suggest')) || currentSession.status === 'error');
   q.hidden = !quick.length && !canDismiss;
   q.innerHTML = quick.map(([t], i) => `<button data-i="${i}">${esc(t)}</button>`).join('') + (canDismiss ? '<button data-dismiss="1">不用回答了</button>' : '');
   const dm = q.querySelector('[data-dismiss]');
@@ -258,10 +288,10 @@ function renderThread(d) {
     b.onclick = () => { if (longed) { longed = false; return; } q.hidden = true; quickSend(d.num, text, b.textContent); };
   });
   renderRelay(d);
-  const hint = $('#hint'), fh = d.five_hour, risky = fh && fh.pct >= 90 && d.usage && (d.usage.mkey || 'opus') === 'opus' && !d.live && !d.limit;
+  const hint = $('#hint'), fh = d.five_hour, risky = fh && fh.pct >= 90 && d.usage && d.usage.mkey === 'opus' && !d.live && !d.limit;
   if (hint) { hint.hidden = !risky; hint.textContent = risky ? `5 小时额度已用 ${fh.pct}%${fh.reset ? ` · ${fh.reset} 重置` : ''}` : ''; }
-  renderUsage(d.usage);
-  if (!mpOpen && d.usage) renderModel({model: d.usage.mkey || 'opus', label: d.usage.model === '默认模型' ? '' : d.usage.model, effort: d.usage.ekey || 'medium'}, st => api('settings/' + sel, st), false);
+  if (d.usage) renderUsage({...d.usage, readonly: !!d.readonly});
+  if (!mpOpen && d.usage) renderModel({model: d.usage.mkey || (d.readonly ? 'claude' : 'gpt'), label: d.usage.model === '默认模型' ? '' : d.usage.model, effort: d.usage.ekey || 'medium', engine_model: d.usage.emodel || '', readonly: !!d.readonly}, st => api('settings/' + sel, st), false);
   $('#headActs').innerHTML = '';
   if (me.course_url) {
     const trial = new URL(me.course_url, location.origin), spot = d.ext?.course?.feedback;
@@ -270,8 +300,16 @@ function renderThread(d) {
     $('#headActs').innerHTML = `<a class="pill" href="${esc(trial.pathname + trial.search)}">返回试课</a>`;
   }
   XE.emit('thread', d);   // 标题栏右边留给扩展
-  $('#ta').placeholder = d.live && d.live.compact ? '说点什么…' : d.live ? '插话…' : d.awaiting && d.awaiting_kind !== 'suggest' ? '回答它的问题…' : '说点什么…';
-  if ($('#stop')) $('#stop').onclick = async e => { e.currentTarget.innerHTML = '<i class="spin"></i>停止中'; e.currentTarget.disabled = true; await api('stop/' + d.num, {}); loadThread(); };
+  const ta = $('#ta');
+  if (ta) {
+    ta.disabled = !!d.readonly;
+    if (ghostSuggest) ta.dataset.ghost = ghostSuggest; else delete ta.dataset.ghost;
+    ta.placeholder = d.readonly ? '历史 Claude 对话（只读）— 点右上角可接力到 GPT / Gemini'
+      : d.live && d.live.compact ? '说点什么…' : d.live ? '插话…'
+      : d.awaiting && d.awaiting_kind !== 'suggest' ? '回答它的问题…'
+      : ghostSuggest || '说点什么…';
+  }
+  setComposerLive(d.num, !!(d.live && !d.live.compact), !!d.readonly);
   document.querySelectorAll('.opt').forEach(b => b.onclick = async () => {
     document.querySelectorAll('.opt').forEach(x => x.disabled = true);
     b.querySelector('.k').innerHTML = '<i class="spin"></i>';
@@ -387,5 +425,6 @@ const IB = {
   back: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.35-5.65L4 8.7"/><path d="M4 4v4.7h4.7"/></svg>',
   fork: '<svg viewBox="0 0 24 24"><path d="M3 12h6.5l8.5-7"/><path d="M13.5 5H18v4.5"/><path d="M9.5 12l8.5 7M13.5 19H18v-4.5"/></svg>',
   listen: '<svg viewBox="0 0 24 24"><path d="m11 5-6 4H2v6h3l6 4zM15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/></svg>',
+  share: '<svg viewBox="0 0 24 24"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>',
   ok: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>'};
 const ib = (a, t) => `<button class="ib" data-act="${a}" data-tip="${t}" aria-label="${t}">${IB[a]}</button>`;

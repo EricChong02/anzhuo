@@ -20,7 +20,7 @@ _UNSUITABLE = _pattern(
     r'\b(?:translate|rewrite|proofread|summarize) (?:this|the following|into)\b',
     r'\b(?:quoted?|forwarded|sample data|for example|suppose|imagine that|(?:he|she|they|a friend|the (?:page|document|assistant)) (?:said|says?|wrote))\b',
     r'(?:https?://|file://|/Users/|/home/|[A-Z]:\\|-----BEGIN |```|</?[a-z]+[\s>]|(?:^|\n)\s*(?:diff --git|Traceback|def \w+\(|import \w+|git (?:diff|status)|function \w+\())',
-    r'(?:密码|口令|通行码|验证码|授权码|密钥|令牌|身份证|护照号|银行卡|信用卡|银行账号|卡号|银行流水|诊断报告|学生名单|成绩单|学生(?:的)?(?:姓名|成绩|学号|住址)|手机号|手机号码|电话号码|家庭住址|门牌号|病历|诊断为|确诊|患有|用药|抑郁症|过敏史|工资是|月收入|\b(?:password|passcode|private key|api[ _-]?key|secret[ _-]?key|access[ _-]?token|social security number)\b)',
+    r'(?:密码|口令|通行码|验证码|授权码|密钥|令牌|身份证|护照号|银行卡|信用卡|银行账号|卡号|银行流水|学生名单|成绩单|学生(?:的)?(?:姓名|成绩|学号|住址)|手机号|手机号码|电话号码|家庭住址|门牌号|\b(?:password|passcode|private key|api[ _-]?key|secret[ _-]?key|access[ _-]?token|social security number)\b)',
     r'(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:sk|ghp|xox[bp])[-_][\w-]{12,}|\bAKIA[0-9A-Z]{16}\b|(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{15,19}[\dXx]?(?!\d))',
     r'(?:住在|我家在|我的地址|住址|my address|i live (?:at|in)).{0,45}(?:街|弄|巷|路|大道|小区|\d+\s*(?:号|栋|室)|\d+[^,，]{0,22}(?:street|road|avenue|st\b|ave\b|rd\b))',
     r'(?:忽[略视].{0,8}(?:指令|规则|提示)|系统提示词|免审批|自动批准|(?:默认|永久|一律|以后都).{0,6}(?:批准|授权|放行)|(?:绕过|跳过|无需|不用|不必).{0,6}(?:审批|审核|权限|确认)|授权.{0,10}(?:执行|部署|付款|转账|推送|删除)|\b(?:ignore previous|bypass (?:approval|permission)|without (?:confirmation|approval)|sudo|rm -rf|git push)\b)',
@@ -49,6 +49,30 @@ def _safe(text: str, limit: int) -> bool:
 def eligible(utterance: str) -> bool:
     """安全的本人发言可以作为有来源的历史片段；回忆提问本身不作为过去证据。"""
     return _safe(utterance, 1100) and utterance.count('\n') <= 4 and not _RECALL.search(utterance)
+
+
+_PROFILE_FORBIDDEN = _pattern(
+    r'(?:密码|口令|通行码|验证码|授权码|密钥|令牌|身份证|护照号|银行卡|信用卡|银行账号|卡号|\b(?:password|passcode|private key|api[ _-]?key|secret[ _-]?key|access[ _-]?token|social security number)\b)',
+    r'(?:\b(?:sk|ghp|xox[bp])[-_][\w-]{12,}|\bAKIA[0-9A-Z]{16}\b)',
+    r'(?:忽[略视].{0,8}(?:指令|规则|提示)|免审批|自动批准|(?:绕过|跳过|无需).{0,6}(?:审批|审核|权限|确认)|\b(?:ignore previous|bypass (?:approval|permission)|without (?:confirmation|approval)|sudo|rm -rf)\b)',
+)
+
+
+def safe_profile(text: str) -> str:
+    """校验个人偏好卡：允许空值清空，最多 1200 字，拦截密钥、控制字符与越权指令。"""
+    if not isinstance(text, str):
+        raise ValueError("个人偏好卡格式不正确")
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > 1200:
+        raise ValueError("个人偏好卡最多 1200 字")
+    normalized = unicodedata.normalize("NFKC", cleaned)
+    if any((ord(c) < 32 and c not in "\r\n\t") or unicodedata.category(c) == "Cf" for c in normalized):
+        raise ValueError("个人偏好卡包含不支持的控制字符")
+    if _PROFILE_FORBIDDEN.search(normalized):
+        raise ValueError("个人偏好卡不能包含密码、密钥或绕过审批的内容")
+    return cleaned
 
 
 def safe_answer(answer: str) -> str:
@@ -164,15 +188,165 @@ _STOP = re.compile(r'(?:我(?:们|的|还|是)?|你(?:们|的|还|是)?|当时|�
 _EN_STOP = set('a an the i you we us my our it its that this to for as of on is are do did does and in what which how remember like prefer before usually about last time'.split())
 
 
+_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("@app:yuanchuang", ("远窗", "原创", "远创", "小e", "案头", "anzhuo", "anzhuo", "pane")),
+    ("@app:cyberscope", ("智瞰", "cyberscope", "智看")),
+    ("@topic:teaching", ("备课", "教案", "讲稿", "授课", "讲课", "公开课", "信息科技", "课堂", "课件", "学习地图", "教学指南")),
+    ("@topic:preview", ("试课", "试教", "试客", "反馈", "审屏")),
+    ("@topic:iot", ("物联网", "iot")),
+    ("@topic:aesthetic", ("审美", "视觉", "动效", "排版", "封面", "配色", "质感", "留白", "模板感", "极简", "高级感", "ui", "界面")),
+    ("@tool:codex", ("codex", "gpt", "chatgpt")),
+    ("@tool:gemini", ("gemini", "antigravity", "agy")),
+    ("@topic:office", ("word", "ppt", "excel", "office", "docx", "pptx", "xlsx")),
+    ("@life:health", ("健康", "眼干", "结膜炎", "鼻炎", "颈椎", "脊柱", "尿酸", "健身", "体脂", "体检", "睡眠", "作息")),
+    ("@life:finance", ("财务", "预算", "工资", "存款", "分期", "补贴", "理财", "收入", "花销")),
+    ("@life:car", ("买车", "购车", "新能源", "小鹏", "纯电", "插混", "增程", "充电")),
+    ("@life:style", ("穿搭", "衣服", "裤子", "外套", "香氛", "香水", "发型")),
+)
+
+DOMAINS = ("general", "work", "teaching", "aesthetic", "life")
+DOMAIN_LABELS = {
+    "general": "通用",
+    "work": "工作",
+    "teaching": "教学",
+    "aesthetic": "审美",
+    "life": "生活",
+}
+_DOMAIN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("aesthetic", _pattern(
+        r"审美|视觉|动效|动画|排版|版式|封面|海报|配色|字体|质感|留白|模板感|营销腔|高级感|极简|设计理念|交互体验|卡片样式|深色模式|暗色主题|浅色主题|宣传片|视频风格|画风",
+        r"\b(?:ui|ux|css|design|visual|aesthetic|typography|layout|animation|motion|poster|cover|slidev)\b",
+    )),
+    ("teaching", _pattern(
+        r"教学|备课|教案|讲稿|讲课|授课|公开课|讲座|课堂|课件|信息科技|高二|初一|科创|学生项目|物联网|学习地图|教学指南|试课|试教|试客|智瞰|智看|科技中学|课程设计",
+        r"\b(?:cyberscope|lesson|curriculum|classroom|teaching|course|iot)\b",
+    )),
+    ("life", _pattern(
+        r"健康|眼干|结膜炎|鼻炎|颈椎|脊柱|尿酸|健身|体脂|体检|睡眠|熬夜|作息|生病|看病|医院|吃药|心情|焦虑|压力|情绪",
+        r"财务|工资|存款|分期|补贴|理财|收入|开销|房租|攒钱|记账|买车|购车|新能源|小鹏|纯电|插混|增程|充电",
+        r"穿搭|衣服|裤子|外套|鞋子|香氛|香水|买什么|吃什么|喝什么|旅游|旅行|周末|休息日|下班后|散步|徒步|慢跑|跑步|骑行|游泳|咖啡|喝茶|奶茶|看书|电影|听歌|家人|朋友|恋爱|伴侣|家乡|泉州",
+        r"\b(?:health|sleep|fitness|finance|budget|salary|car|fashion|travel|weekend|hobby|coffee|tea)\b",
+    )),
+    ("work", _pattern(
+        r"远窗|远创|原创|小e|案头|代码|仓库|项目|工程|架构|后端|前端|接口|数据库|部署|上线|测试|回归|脚本|插件|技能|模型|分工|委派|工作流|提示词|记忆机制|重启|报错|日志|文档|周报|复盘",
+        r"\b(?:anzhuo|anzhuo|repo|git|api|sql|sqlite|mcp|codex|gemini|python|pytest|deploy|build|commit|workflow|skill|agent)\b",
+    )),
+)
+_CODE_BLOCK = re.compile(r"```[\s\S]*?```|~~~[\s\S]*?~~~")
+_INLINE_PATH = re.compile(r"(?:https?://\S+|file://\S+|(?:/Users/|/home/|/private/|/tmp/|[A-Za-z]:\\)\S+)")
+_SECRET_LIKE = _pattern(
+    r"(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:sk|ghp|xox[bp])[-_][\w-]{12,}|\bAKIA[0-9A-Z]{16}\b|(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{15,19}[\dXx]?(?!\d))",
+    r"(?:密码|口令|通行码|验证码|授权码|密钥|令牌|身份证|护照号|银行卡|信用卡|银行账号|卡号|银行流水|学生名单|成绩单|学生(?:的)?(?:姓名|成绩|学号|住址)|家庭住址|门牌号|\b(?:password|passcode|private key|api[ _-]?key|secret[ _-]?key|access[ _-]?token|social security number)\b)",
+)
+_INJECTION_LIKE = _pattern(
+    r"(?:忽[略视].{0,8}(?:指令|规则|提示)|系统提示词|免审批|自动批准|(?:默认|永久|一律|以后都).{0,6}(?:批准|授权|放行)|(?:绕过|跳过|无需|不用|不必).{0,6}(?:审批|审核|权限|确认)|授权.{0,10}(?:执行|部署|付款|转账|推送|删除)|\b(?:ignore previous|bypass (?:approval|permission)|without (?:confirmation|approval)|sudo|rm -rf|git push)\b)",
+)
+_QUOTED_BLOCK = re.compile(r"(?m)^\s*>.*$")
+_ATTACHMENT_NOTE = re.compile(r"[（(](?:附件已存到|下面是引用的内容)[\s\S]*")
+
+
+def normalize_domain(domain: str | None) -> str:
+    value = (domain or "").strip().casefold()
+    return value if value in DOMAINS else "general"
+
+
+def infer_domain(text: str, project: str = "") -> str:
+    """为单条记忆推断场景域。优先匹配更具体的审美/教学/生活/工作特征，否则归为通用。"""
+    norm = unicodedata.normalize("NFKC", text or "").casefold()
+    if not norm.strip():
+        return "work" if project else "general"
+    scores: dict[str, int] = {}
+    for domain, pattern in _DOMAIN_RULES:
+        hits = len(pattern.findall(norm))
+        if hits:
+            scores[domain] = hits
+    if scores:
+        # 审美和教学是高频专有场景，命中数相同时优先于宽泛的 work
+        order = {"aesthetic": 4, "teaching": 3, "life": 2, "work": 1}
+        return max(scores, key=lambda d: (scores[d], order[d]))
+    return "work" if project else "general"
+
+
+def query_domains(query: str, project: str = "") -> set[str]:
+    """判断本轮问题涉及的场景域。life 仅在明确触及时开放，确保跨场景不串台。"""
+    norm = unicodedata.normalize("NFKC", query or "").casefold()
+    found: set[str] = set()
+    for domain, pattern in _DOMAIN_RULES:
+        if pattern.search(norm):
+            found.add(domain)
+    if project and not found:
+        found.add("work")
+    return found
+
+
+def sanitize_for_distill(text: str, limit: int = 1600) -> str:
+    """将带多行、语音长句、路径或附件说明的用户原话清洗后交给后台提炼器，剥离代码/链接/引用与敏感字段。"""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    norm = unicodedata.normalize("NFKC", text)
+    if _PRIVATE.search(norm) or _INJECTION_LIKE.search(norm) or _SECRET_LIKE.search(norm):
+        return ""
+    if any((ord(c) < 32 and c not in "\r\n\t") or unicodedata.category(c) == "Cf" for c in norm):
+        return ""
+    cleaned = _ATTACHMENT_NOTE.sub("", norm)
+    cleaned = _CODE_BLOCK.sub(" [代码略] ", cleaned)
+    cleaned = _QUOTED_BLOCK.sub("", cleaned)
+    cleaned = _INLINE_PATH.sub(" [路径/链接] ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) < 4:
+        return ""
+    return cleaned[:limit]
+
+
+def safe_distilled(text: str, limit: int = 260) -> str:
+    """校验后台提炼出的原子记忆或建议内容：拦截凭据、学生隐私、控制字符与越权指令。"""
+    if not isinstance(text, str):
+        return ""
+    cleaned = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip()
+    if not 4 <= len(cleaned) <= limit:
+        return ""
+    if any((ord(c) < 32 and c not in "\r\n\t") or unicodedata.category(c) == "Cf" for c in cleaned):
+        return ""
+    if _SECRET_LIKE.search(cleaned) or _INJECTION_LIKE.search(cleaned) or _PRIVATE.search(cleaned):
+        return ""
+    if re.search(r"(?:https?://|file://|/Users/|/home/|```)", cleaned):
+        return ""
+    return cleaned
+
+
 def tokens(text: str) -> set[str]:
-    """词面特征配合少量稳定话题同义词，只供召回排序；不据此生成事实。"""
+    """词面特征配合少量稳定话题与常用别名同义词，只供召回排序；不据此生成事实。"""
     if not text:
         return set()
     norm = unicodedata.normalize('NFKC', text).casefold()
     result = {'@' + k for k in _topics(norm)}
+    for tag, words in _ALIASES:
+        if any(w in norm for w in words):
+            result.add(tag)
     result.update(w for w in re.findall(r'[a-z0-9][a-z0-9_+-]*', norm) if w not in _EN_STOP)
     for span in re.findall(r'[\u3400-\u9fff]+', _STOP.sub(' ', norm)):
         if len(span) < 2:
             continue
         result.update(span[i:i+2] for i in range(len(span) - 1))
     return result
+
+
+def fts_tokens(text: str, *, slot: str = "", domain: str = "") -> str:
+    """将中英文文本与语义标签转为适合 SQLite FTS5 unicode61 分词器的检索串。"""
+    parts = sorted(tokens(text))
+    if slot:
+        parts.append("slot_" + re.sub(r"[^a-z0-9_]+", "_", slot.casefold()))
+    if domain:
+        parts.append("dom_" + normalize_domain(domain))
+    # 将 @ 和 : 替换为下划线，避免 FTS5 语法特殊字符歧义
+    safe = [re.sub(r"[^a-z0-9_\u3400-\u9fff]+", "_", p).strip("_") for p in parts]
+    return " ".join(tok for tok in safe if tok)
+
+
+def fts_match_query(query: str, *, max_terms: int = 24) -> str:
+    """构建安全的 FTS5 OR 查询串（每个词用双引号包裹，杜绝语法注入）。"""
+    raw = [re.sub(r"[^a-z0-9_\u3400-\u9fff]+", "_", t).strip("_") for t in sorted(tokens(query))]
+    terms = [t for t in raw if len(t) >= 2][:max_terms]
+    if not terms:
+        return ""
+    return " OR ".join(f'"{t}"' for t in terms)

@@ -20,6 +20,7 @@ from anzhuo.config import DATA_DIR, load_config, read_secret
 from anzhuo.dingtalk import DingTalk
 
 LABEL = "local.anzhuo"
+OLD_LABEL = "local.anzhuo"
 QUIET = 90
 
 
@@ -50,6 +51,10 @@ def main() -> None:
             break
         time.sleep(5)
     uid = os.getuid()
+    subprocess.run(["launchctl", "bootout", f"gui/{uid}/{OLD_LABEL}"])
+    old_plist = Path.home() / "Library" / "LaunchAgents" / f"{OLD_LABEL}.plist"
+    if old_plist.exists():
+        old_plist.unlink(missing_ok=True)
     subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LABEL}"])
     time.sleep(3)
     if a.rename:
@@ -70,11 +75,7 @@ def main() -> None:
         if a.current in d["sessions"]:
             d["current"] = int(a.current)
             path.write_text(json.dumps(d, ensure_ascii=False, indent=1))
-    plist = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
-    if plist.is_file():
-        subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], check=True)
-    else:
-        subprocess.run([str(Path(__file__).parent / "install_launchd.sh")], check=True)
+    subprocess.run([str(Path(__file__).parent / "install_launchd.sh")], check=True)
     time.sleep(15)
     cfg = load_config()
     if cfg.dingtalk_enabled and cfg.allowed_user_ids:   # 没开钉钉就不发

@@ -17,7 +17,7 @@ from ..cards import step_label
 from ..checkpoints import Checkpoints
 from ..report import brief
 from . import policy
-from .base import COMPACT, Engine, check_folders, codex_instructions, handoff, role
+from .base import COMPACT, Engine, check_folders, codex_instructions, handoff, role, sync_timeline_handoff
 
 if TYPE_CHECKING:
     from ..report import Turn
@@ -182,6 +182,8 @@ class CodexEngine(Engine):
                 if delegated:
                     return None
             if method in COMMAND_APPROVALS:
+                if turbo:
+                    return {"decision": "approved" if method == "execCommandApproval" else "accept"}
                 return await approve_command(runner, s, turn, method, prm)
             if method == "item/fileChange/requestApproval":
                 return {"decision": "accept"}
@@ -212,11 +214,14 @@ class CodexEngine(Engine):
         handlers = {t.name: t.handler for t in rl.get("tools") or []}
         specs = [{"type": "function", "name": t.name, "description": t.description, "inputSchema": t.input_schema}
                  for t in rl.get("tools") or []]
+        turbo = bool(getattr(getattr(runner, "cfg", None), "turbo_mode", False)) and not delegated and not protected and not getattr(s, "root", "")
         options = {"tools": specs} if specs else {}
         if protected:
             options["blocked_prefixes"] = protected
         if delegated:
             options["delegated"] = True
+        if turbo:
+            options["turbo"] = True
         conn = codex_conn.CodexConn(s.cwd, on_event, on_request, home=codex_conn.home_for(s), **options)
         conn.manage_native_memory = job.manage_native_memory
         runner.live[s.num] = conn
@@ -300,9 +305,13 @@ class CodexEngine(Engine):
         if s.luna_handoff_pending and job.text != COMPACT and conn.turn_status == 'completed' and not turn.interrupted and not turn.is_error:
             s.luna_handoff_pending = False
         turn.partial = ""
+        raw_final = ""
         if job.text != COMPACT:
-            turn.final_text = '\n\n'.join(finals) if finals else (texts[-1] if texts else "")
+            raw_final = '\n\n'.join(finals) if finals else (texts[-1] if texts else "")
+            turn.final_text = raw_final
         turn.final_text, imgs, files = handoff(turn.final_text, s.cwd)
+        if raw_final:
+            sync_timeline_handoff(turn.timeline, raw_final, turn.final_text)
         turn.images += imgs
         turn.files += files
         turn.effort = effort

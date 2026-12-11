@@ -14,7 +14,9 @@ from .. import quota, schedules, usage, task_groups
 from ..sessions import Session
 from ..folders import display, readable
 from ..report import LIMIT_CN
-from .common import DESK_FRESH, model_options, work_progress
+from .. import acp as acp_conn
+from .. import codex as codex_conn
+from .common import DESK_FRESH, display_model, engine_model_choices, model_options, work_progress
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +37,12 @@ class ListingMixin:
             return web.json_response({"ok": False, "retry_later": True})
         sessions = [s for s in self.bridge.registry.sessions.values()
                     if s.owner == owner and not s.hidden and self._relay_latest(s).num == s.num]
-        targets = sorted([s for s in sessions if not s.task_group_manual and (data.get("force") or not s.task_group)],
+        projects = getattr(self.bridge.cfg, "task_projects", {})
+        def assigned_manually(s):
+            return s.task_group_manual and (not projects or s.task_group in projects)
+        def needs_group(s):
+            return not s.task_group or (projects and s.task_group not in projects)
+        targets = sorted([s for s in sessions if not assigned_manually(s) and (data.get("force") or needs_group(s))],
                          key=lambda s: -s.updated)[:80]
         if not targets:
             return web.json_response({"ok": True, "count": 0})
@@ -45,16 +52,19 @@ class ListingMixin:
             items = [{"num": s.num, "title": self._relay_chain(s)[0].name[:60],
                       "folder": Path(s.cwd).name[:80], "summary": s.last_summary[:400]}
                      for s in targets]
-            result, model = await task_groups.classify(items, sorted({s.task_group for s in sessions if s.task_group}),
+            if projects:
+                result, model = await task_groups.classify_projects(items, projects, self.bridge.cfg.task_group_rules)
+            else:
+                result, model = await task_groups.classify(items, sorted({s.task_group for s in sessions if s.task_group}),
                                                        cache=None if data.get("force") else self.store_path.with_name("task_groups.json"),
                                                        rules=self.bridge.cfg.task_group_rules)
             count = 0
             for s in targets:
                 # 分类期间用户可能改了分组、删除或完成接力；以当前现场为准。
-                if s.task_group_manual or s.hidden or s.owner != owner:
+                if assigned_manually(s) or s.hidden or s.owner != owner:
                     continue
                 latest = self._relay_latest(s)
-                if latest.task_group_manual:
+                if assigned_manually(latest):
                     continue
                 for member in self._relay_chain(latest):
                     member.task_group = result[s.num]
@@ -109,7 +119,7 @@ class ListingMixin:
                 status, detail = "error", "上次出错了"
             else:
                 status, detail = "idle", s.last_title or "空闲"
-            unread = status in ("idle", "awaiting", "error", "paused") and bool(s.claude_id or s.codex_id) and s.updated > s.seen + 1
+            unread = status in ("idle", "awaiting", "error", "paused") and bool(s.claude_id or s.codex_id or s.acp_id) and s.updated > s.seen + 1
             rows.append({"num": s.num, "name": self._relay_chain(s)[0].name, "cwd": display(Path(s.cwd)), "status": status, "unread": unread,
                          "detail": detail, "updated": s.updated, "steps": len(turn.steps) if turn else 0, "progress": progress,
                          "plan": turn.plan if turn else [], "started": turn.started if turn else None,
@@ -129,16 +139,22 @@ class ListingMixin:
             me["course_url"] = "/studio-preview.html?course=/workspace/" + course + "/course.json"
         extra = {} if fenced else await asyncio.to_thread(self._ext_data, "sessions_extra", rows)   # 扩展可能要翻文件
         from ..app import router
-        return web.json_response({"sessions": rows, "ext": extra, "me": me,
+        return web.json_response({"sessions": rows, "ext": extra, "me": me, "send_receipts": True,
                                   "folders": [] if fenced else list(b.cfg.folders),
                                   "current": None if fenced else b.registry.current,
-                                  "models": [m for m in model_options() if not fenced or m[0] in self.accounts.get(acct, {}).get("allowed_models", ("opus", "sonnet", "haiku", "fable"))],
-                                  "limits": self._limits(b.runner.limits) if not fenced else self._my_limits(acct),
+                                  "models": [] if fenced else model_options(),
+                                  "codex_models": [] if fenced else [[k, display_model(k)] for k in engine_model_choices("gpt")],
+                                  "gemini_models": [] if fenced else [[k, display_model(k)] for k in engine_model_choices("gemini")],
+                                  "gemini_default": "" if fenced else (acp_conn.ENGINES["gemini"].get("default_models") or ("",))[0],
+                                  "limits": [] if not fenced else self._my_limits(acct),
                                   "limits_gpt": [] if fenced else self._limits(getattr(b.runner, "limits_gpt", {})),
+                                  "limits_gemini": [] if fenced else self._limits(getattr(b.runner, "limits_gemini", {})),
                                   "recent": [] if fenced else self._recent_folders(), "last_folder": "" if fenced else self._last_folder(),
+                                  "projects": {} if fenced else getattr(b.cfg, "task_projects", {}),
                                   "task_grouping": getattr(b.cfg, "task_grouping", False),
                                   "auto_where": router is not None,   # 有分派员才能“在哪做：自动”
-                                  "has_gpt": any(getattr(x, "engine", "") == "codex" for x in b.registry.visible(owner))})
+                                  "has_gpt": any(getattr(x, "engine", "") == "codex" for x in b.registry.visible(owner)),
+                                  "has_gemini": any(getattr(x, "engine", "") == "gemini" for x in b.registry.visible(owner))})
 
     def _recent_folders(self, limit: int = 6) -> list[dict]:
         """最近用过的工作文件夹（新对话菜单可用）；临时文件夹和家目录不算。这里不碰磁盘：受保护的文件夹一 stat 就可能卡住。"""
@@ -206,6 +222,9 @@ class ListingMixin:
             for member in self._relay_chain(s):
                 member.name, member.renamed = val[:40], True
         elif act == "task_group":
+            projects = getattr(b.cfg, "task_projects", {}) if s.owner == "admin" else {}
+            if projects and val not in projects:
+                return web.json_response({"ok": False, "error": "请选择已有项目"}, status=400)
             if not 2 <= len(val) <= 24 or any(ord(c) < 32 for c in val):
                 return web.json_response({"ok": False, "error": "任务分组名称需为2到24字"}, status=400)
             for member in self._relay_chain(s):
@@ -263,7 +282,15 @@ class ListingMixin:
             return web.json_response({"raw": raw, "show": "此电脑", "parent": "",
                                       "dirs": drives, "absolute": True, "drive_level": True})
         home = Path.home()
-        base = Path(raw).expanduser() if raw else (home / "Projects" if (home / "Projects").is_dir() else home)
+        if raw:
+            base = Path(raw).expanduser()
+        else:
+            cfg_root = getattr(getattr(self.bridge, "cfg", None), "browse_root", "") if self.bridge else ""
+            cand = Path(cfg_root).expanduser() if cfg_root else None
+            if cand and cand.is_dir():
+                base = cand
+            else:
+                base = home / "Projects" if (home / "Projects").is_dir() else home
         if not base.is_absolute():
             base = home / base
         base = base.resolve()
@@ -277,67 +304,15 @@ class ListingMixin:
 
     @staticmethod
     def _cc_list(d: Path | None, limit: int | None) -> list:
-        from claude_agent_sdk import list_sessions
-        return list_sessions(str(d) if d else None, limit, 0, False)
+        return []
 
     async def _api_cc_sessions(self, request: web.Request) -> web.Response:
-        """电脑端（终端 / IDE / 桌面端）开的 Claude Code 对话，接着聊用：读 ~/.claude/projects 的记录，不碰文件内容。
-        不带 path 列所有文件夹最近的，规则同钉钉的“接着桌面”：远窗自己开的、临时文件夹和家目录里的不算；带 path 只列那个文件夹的。"""
-        raw = request.query.get("path", "").strip()
-        d = Path(raw).expanduser() if raw else None
-        if d and (not d.is_absolute() or not d.is_dir()):
-            return web.json_response({"error": "先选一个文件夹"}, status=400)
-        try:
-            infos = await asyncio.to_thread(self._cc_list, d, 30 if d else 150)
-        except Exception as e:  # noqa: BLE001 - SDK 读记录失败就算了，不让网页 500
-            return web.json_response({"error": f"读不到对话记录：{e}"}, status=400)
-        sessions = self.bridge.registry.sessions.values() if self.bridge else []
-        mine = {s.claude_id: s.num for s in sessions if s.claude_id}
-        if not d:
-            ours = {s.claude_id for s in sessions if s.claude_id and not s.from_desktop}
-            cfg = getattr(self.bridge, "cfg", None)
-            scratch = Path(cfg.scratch_root).expanduser() if cfg else None
-            infos = [x for x in infos if x.session_id not in ours and x.cwd and Path(x.cwd) != Path.home()
-                     and not (scratch and Path(x.cwd).is_relative_to(scratch))][:30]
-        out = [{"id": x.session_id,
-                "title": (x.custom_title or x.summary or x.first_prompt or "（没标题）").replace("\n", " ")[:60],
-                "at": x.last_modified, "num": mine.get(x.session_id),
-                "cwd": x.cwd or (str(d) if d else "")} for x in infos]
-        return web.json_response({"sessions": out})
+        return web.json_response({"sessions": []})
 
     async def _api_resume_cc(self, request: web.Request) -> web.Response:
-        """把 Claude Code 已有的对话接进远窗：建一个带 claude_id 的对话，之后的说话都 resume 它。
-        已经接过的（包括收起的）直接回到原来那个，不另开一个：两个对话续同一份记录会互相打架。"""
         if not self._same_origin(request):
             raise web.HTTPForbidden()
-        b = self.bridge
-        d = await request.json()
-        path, sid = str(d.get("path", "")).strip(), str(d.get("session_id", "")).strip()
-        name = str(d.get("name", "")).strip()[:16] or "接着聊"
-        folder = Path(path).expanduser() if path else None
-        if not folder or not folder.is_absolute() or not re.fullmatch(r"[0-9A-Za-z-]{8,64}", sid):
-            return web.json_response({"error": "参数不完整"}, status=400)
-        if s := next((v for v in b.registry.sessions.values() if v.claude_id == sid), None):
-            if s.hidden:
-                s.hidden, s.hidden_at = False, 0.0
-                s.updated = max(s.updated, time.time() - 60)
-                b.registry.save()
-            return web.json_response({"num": s.num, "name": s.name, "existing": True})
-        if not folder.is_dir():
-            return web.json_response({"error": "这段对话的文件夹已经不在了"}, status=400)
-        try:
-            found = {x.session_id: x for x in await asyncio.to_thread(self._cc_list, folder, None)}
-        except Exception:  # noqa: BLE001
-            found = {}
-        if sid not in found:   # 只接这个文件夹里真有的对话
-            return web.json_response({"error": "这个文件夹里没有这段对话"}, status=400)
-        # 几分钟内还有人写这段记录：电脑上那个窗口多半还开着。两边各自记着自己的上下文，接着用会分叉，先提醒一句
-        idle = time.time() - (found[sid].last_modified or 0) / 1000
-        if idle < DESK_FRESH and not d.get("force"):
-            return web.json_response({"warn": True, "ago": max(0, int(idle))})
-        s = b.registry.add(Session(num=b.registry.reserve_num(), name=name,
-                                   cwd=str(folder), claude_id=sid, from_desktop=True))
-        return web.json_response({"num": s.num, "name": s.name})
+        return web.json_response({"error": "本机已卸载 Claude，无法接入电脑端 Claude 对话"}, status=400)
 
     async def _api_schedules(self, request: web.Request) -> web.Response:
         b = self.bridge

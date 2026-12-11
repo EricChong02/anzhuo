@@ -40,6 +40,9 @@ class ScheduleJobs:
             raise ValueError("已有对话不能切换 Claude / Codex，请选择继承模型或新开专用对话")
         if data.get("folder") and data["folder"] not in b.cfg.folders:
             raise ValueError("请选择已配置的工作文件夹")
+        if data.get("project"):
+            from .task_groups import selected_project
+            selected_project(b.cfg, data["project"])
         return b.schedules.upsert(data)
 
     async def from_text(self, cmd: Cmd, inc: Incoming) -> bool:
@@ -53,7 +56,7 @@ class ScheduleJobs:
             if inc.image_codes or inc.local_images or inc.files:
                 raise ValueError("定时任务请先用文字创建；需要的文件放在工作目录中")
             m, e = inline_overrides(cmd.text)
-            model = m if m == "gpt" else next((k for k, v in MODELS.items() if v == m), "auto")
+            model = m if engines.engine_of(m) else "auto"
             plan.update(target=cmd.num or (b.registry.current if re.search("这个对话|接着|继续", cmd.text) else None),
                         model=model, effort=e or "medium")
             task = self.create(plan)
@@ -99,8 +102,10 @@ class ScheduleJobs:
             else:
                 pick, full = model, MODELS.get(model)
             alt = engines.engine_of(pick)
-            s = Session(num=num, name=task['title'], cwd=str(cwd), engine=alt or engines.CLAUDE.name,
-                        model=full, effort=task['effort'], renamed=True, titled=True)
+            s = Session(num=num, name=task['title'], cwd=str(cwd), engine=alt or engines.CODEX.name,
+                        model=full if alt else None, effort=task['effort'], renamed=True, titled=True)
+            if task.get('project') in getattr(b.cfg, 'task_projects', {}):
+                s.task_group, s.task_group_manual = task['project'], True
             current = b.registry.current
             b.registry.add(s)
             b.registry.current = current

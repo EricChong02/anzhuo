@@ -75,10 +75,10 @@ def test_course_account_boundaries(tmp_path):
             assert (await r.json())["num"] is None
             r = await c.post("/_x/ext/course/api/feedback", json={**payload, "course": current})
             assert r.status == 200 and called[-1][2]["num"] is None
-            # 装回真实发送入口后，旧会话不能写回草稿目录。
+            # 装回真实发送入口后，受限账号被拒，旧会话不能写回草稿目录。
             b.web._send_fenced = real_send_fenced
             r = await c.post("/_x/api/send", json={"num": own.num, "text": "在旧对话继续"})
-            assert r.status == 409 and not lesson.exists()
+            assert r.status == 403 and not lesson.exists()
         finally:
             await c.close()
             await up.close()
@@ -95,35 +95,3 @@ def test_course_account_no_personal_quota(tmp_path):
     b.web.accounts["user"]["quota_exempt"] = False
     assert b.web.quota("user") is not None
 
-
-def test_account_default_model_and_manual_override(tmp_path):
-    async def go():
-        b, root = _bridge(tmp_path)
-        b.web.accounts["user"].update(default_model="opus", default_effort="medium", allowed_models=["opus", "sonnet"])
-        calls = []
-        async def start(*args, **kwargs):
-            calls.append(kwargs)
-        b.start_session = start
-        c = await _login(b, "user", "demo-guest-test")
-        try:
-            r = await c.post("/_x/api/send", json={"text": "默认模型"})
-            assert r.status == 200
-            from anzhuo.engines import MODELS
-            assert calls[-1]["model"] == MODELS["opus"]
-            assert calls[-1]["effort"] == "medium"
-            assert calls[-1]["owner"] == "user" and calls[-1]["root"]
-            r = await c.post("/_x/api/send", json={"text": "手动选择", "model": "sonnet", "effort": "high"})
-            assert r.status == 200
-            assert calls[-1]["model"] == MODELS["sonnet"] and calls[-1]["effort"] == "high"
-            listing = await (await c.get("/_x/api/sessions")).json()
-            assert [m[0] for m in listing["models"]] == ["opus", "sonnet"]
-            assert listing["me"]["default_model"] == "opus"
-            assert (await c.post("/_x/api/send", json={"text": "不允许的模型", "model": "haiku"})).status == 403
-            session = b.registry.add(Session(num=b.registry.reserve_num(), name="test", cwd=str(root), owner="user", root=str(root)))
-            assert (await c.post(f"/_x/api/settings/{session.num}", json={"model": "gpt"})).status == 403
-            assert (await c.post(f"/_x/api/settings/{session.num}", json={"model": "sonnet", "effort": "medium"})).status == 200
-            assert session.model == MODELS["sonnet"]
-
-        finally:
-            await c.close()
-    asyncio.run(go())

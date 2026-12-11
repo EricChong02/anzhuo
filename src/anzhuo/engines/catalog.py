@@ -24,36 +24,41 @@ def is_acp(engine: str | None) -> bool:
 
 
 def get(engine: str | None) -> Engine:
-    """对话登记的引擎名 → 实现。不认得的当 Claude（早先的对话没写引擎，都是 Claude）。"""
-    if engine == CODEX.name:
+    """对话登记的引擎名 → 实现。保留 CLAUDE 只读兼容旧对话，其余未知默认 Codex。"""
+    if engine == CLAUDE.name:
+        return CLAUDE
+    if engine == CODEX.name or not engine:
         return CODEX
     if engine in ("deepseek", LUNA.key):
         return LUNA
     if is_acp(engine):
         return _acp.setdefault(engine, AcpEngine(engine))
-    return CLAUDE
+    return CODEX
 
 
 def known() -> list[Engine]:
-    """登记了的全部引擎（装没装上看 available()）。"""
-    return [CLAUDE, CODEX, LUNA, *(get(k) for k in acp_conn.ENGINES)]
+    """当前可用引擎列表（Claude 已彻底卸载并下线，不再暴露）。"""
+    return [CODEX, LUNA, *(get(k) for k in acp_conn.ENGINES)]
 
 
 def by_key(key: str | None) -> Engine | None:
     if key == "deepseek":  # 已保存的模型选择
         return LUNA
+    if key == CLAUDE.key:
+        return CLAUDE
     return next((e for e in known() if e.key == key), None) if key else None
 
 
 def engine_of(pick: str | None) -> str | None:
-    """选的“模型”→ 要换成的引擎名：gpt → codex，kimi → kimi；Claude 的型号（或没选）返回 None，照常用 Claude。"""
+    """选的“模型”→ 要换成的引擎名：gpt → codex，gemini → gemini，kimi → kimi。"""
     e = by_key(pick)
-    return e.name if e and e.pick_model != "menu" else None
+    return e.name if e and e.available() and e.pick_model != "menu" else (e.name if e and e is not CLAUDE and e.pick_model != "menu" else None)
 
 
 def switches(pick: str | None, engine: str) -> bool:
     """选的模型要用另一家引擎（已有对话不能中途换家）。"""
-    return (engine_of(pick) or CLAUDE.name) != get(engine).name
+    target = engine_of(pick) or (CLAUDE.name if pick in MODELS or pick == CLAUDE.key else CODEX.name)
+    return target != get(engine).name
 
 
 def can_switch_model(engine: str, pick: str | None) -> bool:

@@ -1,5 +1,6 @@
-// 只给 GPT 做的对话在状态行前标个灰色小字；Claude 是默认的，不标，列表就干净
-const engTag = e => e === 'codex' ? '<span class="eng" title="用 Codex 做的">Codex</span>'
+// 引擎归类（供列表右侧渐变色晕与模型按钮使用）；engTag 保留给管理页用量统计
+const engKey = e => e === 'codex' || e === 'gpt' ? 'gpt' : e === 'gemini' ? 'gemini' : '';
+const engTag = e => e === 'codex' || e === 'gpt' ? '<span class="eng" title="GPT 对话">GPT</span>'
   : e && e !== 'claude' ? `<span class="eng" title="用 ${esc(e)} 做的">${({kimi: 'Kimi', gemini: 'Gemini', deepseek: 'DeepSeek'})[e] || esc(e)}</span>` : '';
 // 总管（super_agent）：给总管的消息开头的标记；“期间的情况”拆成一张折叠卡，后面的话照常显示
 const SA_TAGS = ['【回报】', '【退回】', '【要用户定】', '【重启】'];
@@ -14,6 +15,59 @@ function saSplit(it) {
     .concat(rest ? [{...it, text: rest, search_hit: it.search_hit && !inNote}] : []);
 }
 let taskGrouping = false, taskGroupAttempt = 0;
+let projects = {}, activeProject = '';
+let listLimit = 60;
+function changeProject(name) {
+  activeProject = name; listLimit = 60;
+  try { sessionStorage.setItem('taskProject:' + me.name, name); } catch (_) {}
+  $('#q').value = ''; query = ''; searchPage = 1; searchSeq++;
+  $('#find').classList.remove('has');
+  if (isSinglePane()) {
+    renderSide();
+    $('#list').closest('.scroll').scrollTop = 0;
+  } else {
+    goList();
+    $('#list').closest('.scroll').scrollTop = 0;
+    if ($('#main .newv')) openNew();
+  }
+}
+// 项目是搜索框下的一排筛选标签（2026-12-07 原来点进项目再“全部项目”退出来的做法太绕）
+// 标签上只标要你处理的（等你 / 出错）和在做的，不写对话总数
+function renderProjectBar() {
+  const bar = $('#projBar'); if (!bar) return;
+  const names = Object.keys(projects);
+  bar.hidden = !names.length;
+  if (!names.length) { bar.innerHTML = ''; return; }
+  const mark = n => {
+    const xs = sessions.filter(s => s.task_group === n);
+    return xs.some(s => ['awaiting', 'error'].includes(s.status)) ? '<i class="pdot w" title="有等你处理的"></i>'
+      : xs.some(s => ['running', 'queued'].includes(s.status)) ? '<i class="pdot r" title="有在做的"></i>' : '';
+  };
+  const keep = bar.querySelector('.pchips')?.scrollLeft || 0;
+  bar.innerHTML = '<div class="pchips" role="tablist" aria-label="按项目看">' + ['', ...names].map(n =>
+    `<button class="pchip ${n === activeProject ? 'on' : ''}" role="tab" aria-selected="${n === activeProject}" data-project="${esc(n)}">${n ? esc(n) : '全部'}${n ? mark(n) : ''}</button>`).join('') + '</div>';
+  const row = bar.querySelector('.pchips'); row.scrollLeft = keep;
+  bar.querySelectorAll('[data-project]').forEach(el => el.onclick = () => { if (el.dataset.project !== activeProject) changeProject(el.dataset.project); });
+  const on = bar.querySelector('.pchip.on');
+  if (on && (on.offsetLeft < row.scrollLeft || on.offsetLeft + on.offsetWidth > row.scrollLeft + row.clientWidth)) row.scrollLeft = on.offsetLeft - 12;
+}
+// 列表：置顶、现在（等你 / 在做 / 刚做完），其余按时间分今天、昨天、本周、更早；选了项目就只看这个项目的
+function renderProjects() {
+  const rows = activeProject ? sessions.filter(s => s.task_group === activeProject) : sessions;
+  const section = (label, xs) => xs.length ? '<div class="label">' + label + '</div>' + xs.map(sideRow).join('') : '';
+  const byDate = (a, b) => b.updated - a.updated;
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const today = d0 / 1000, cuts = [['今天', today], ['昨天', today - 86400], ['本周', today - 6 * 86400], ['更早', -Infinity]];
+  const recent = rows.filter(s => !s.pinned && !NOW(s)).sort(byDate), shown = recent.slice(0, listLimit);
+  const timeline = cuts.map(([label, t], i) => section(label, shown.filter(s => s.updated >= t && (i === 0 || s.updated < cuts[i - 1][1])))).join('');
+  const more = recent.length > shown.length ? `<button class="list-more" id="listMore">再显示 ${Math.min(100, recent.length - shown.length)} 条 · 还有 ${recent.length - shown.length} 条</button>` : '';
+  $('#list').innerHTML = section('置顶', rows.filter(s => s.pinned).sort(byDate))
+    + section('现在', rows.filter(s => !s.pinned && NOW(s)).sort((a,b) => RANK(a)-RANK(b) || byDate(a,b)))
+    + timeline + more
+    || `<div class="note" style="padding:10px">${activeProject ? esc(activeProject) + '还没有对话，点右上角新建' : '还没有对话'}</div>`;
+  if ($('#listMore')) $('#listMore').onclick = () => { listLimit += 100; renderProjects(); };
+  wireRows(); renderSum(); if (typeof updateDrawerBadge === 'function') updateDrawerBadge();
+}
 function groupPreferences() {
   try { return JSON.parse(localStorage.getItem('taskGroupOpen:' + (me.name || '')) || '{}'); } catch (_) { return {}; }
 }
@@ -50,13 +104,20 @@ function elapsedLabel(s) {
 const NOW = s => ['awaiting', 'error', 'running', 'queued', 'paused'].includes(s.status) || s.unread || s.suggest;
 const RANK = s => ['awaiting', 'error', 'running', 'queued', 'paused', 'idle'].indexOf(s.status);
 function sideRow(s) {
-  const state = rowState(s);
-  return `<div class="swipe"><button class="swdel" data-d="${s.num}" tabindex="-1">删除</button><button class="item ${s.status} ${s.suggest ? 'suggest' : ''} ${s.unread && s.num !== sel ? 'unread' : ''} ${s.num === sel ? 'sel' : ''} ${state ? '' : 'one'}" data-n="${s.num}">
-      <span class="tx"><div class="nl"><span class="nm">${esc(s.name)}</span>${engTag(s.engine)}<span class="tm">${esc(ago(s.updated))}</span></div>${state ? `<div class="st"><span class="dot"></span><span class="sx" title="${esc(state)}">${esc(state)}</span>${elapsedLabel(s)}</div>` : ''}</span><span class="more" data-m="${s.num}">⋯</span></button></div>`;
+  const state = rowState(s), ek = engKey(s.engine);
+  return `<div class="swipe"><button class="swdel" data-d="${s.num}" tabindex="-1">删除</button><button class="item ${s.status} ${s.suggest ? 'suggest' : ''} ${s.unread && s.num !== sel ? 'unread' : ''} ${s.num === sel ? 'sel' : ''} ${state ? '' : 'one'}" data-n="${s.num}"${ek ? ` data-engine="${ek}"` : ''}>
+      <span class="tx"><div class="nl"><span class="nm">${esc(s.name)}</span><span class="tm">${esc(ago(s.updated))}</span></div>${state ? `<div class="st"><span class="dot"></span><span class="sx" title="${esc(state)}">${esc(state)}</span>${elapsedLabel(s)}</div>` : ''}</span><span class="more" data-m="${s.num}">⋯</span></button></div>`;
 }
 function renderSide() {
-  XE.emit('side', {query});
+  if (typeof navAnimating !== 'undefined' && navAnimating) { sideDeferred = true; return; }
+  renderSideNow();
+}
+function renderSideNow() {
+  renderProjectBar();
+  XE.emit('side', {query, project: activeProject, folder: projects[activeProject] || ''});
+  $('#q').placeholder = activeProject ? '搜索' + activeProject + '的对话' : '搜对话：标题、说过的话';
   if (query) return renderSearch();
+  if (Object.keys(projects).length) return renderProjects();
   const prefs = groupPreferences(), buckets = new Map(), pinned = [], now = [];
   for (const s of sessions) {
     if (s.pinned) pinned.push(s);
@@ -85,6 +146,7 @@ function renderSide() {
   });
   wireRows();
   renderSum();
+  if (typeof updateDrawerBadge === 'function') updateDrawerBadge();
 }
 
 // ---------- 列表：搜索、长按菜单（改名 / 删除） ----------
@@ -107,7 +169,10 @@ async function delSession(num) {
   swOpen = 0;
   if (await manage(num, 'delete')) {
     speechPlayer.deleted(num);
-    if (sel === num) goList();
+    if (sel === num) {
+      if (isSinglePane()) { openNew(true, '', true); openDrawer(true); }
+      else openNew(true);
+    }
     toast(`已删除“${s.name.slice(0, 10)}${s.name.length > 10 ? '…' : ''}”`, '撤销', () => restore(num));
   }
 }
@@ -235,8 +300,9 @@ function rowMenu(num) {
   const s = sessions.find(x => x.num === num); if (!s) return;
   const el = sheet(`<div class="t">${esc(s.name)}</div>
     <button data-a="pin"><svg viewBox="0 0 24 24" style="width:18px;height:18px" aria-hidden="true"><path d="m15 3 6 6-3 1-4 4v3l-7-7h3l4-4zM10 14l-6 6"/></svg>${s.pinned ? '取消置顶' : '置顶'}</button>
+    <button data-a="share"><svg viewBox="0 0 24 24" style="width:18px;height:18px" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>分享对话</button>
     <button data-a="rename"><svg viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>改名</button>
-    <button data-a="task_group">${ICON.list}移到任务分组</button>
+    <button data-a="task_group">${ICON.list}${Object.keys(projects).length ? '移到项目' : '移到任务分组'}</button>
     ${['awaiting', 'error'].includes(s.status) && !(s.detail || '').startsWith('等你确认') ? `<button data-a="dismiss"><svg viewBox="0 0 24 24" style="width:18px;height:18px"><path d="m6 6 12 12M18 6 6 18"/></svg>不用回答了（清掉这个状态）</button>` : ''}
     <div class="sep"></div><button class="del" data-a="del"><svg viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>删除</button>`);
   el.querySelectorAll('button').forEach(b => b.onclick = async () => {
@@ -244,12 +310,23 @@ function rowMenu(num) {
     if (a === 'pin') {
       el.remove();
       await manage(num, 'pin', !s.pinned);
+    } else if (a === 'share') {
+      el.remove();
+      openShareDialog(num);
     } else if (a === 'rename') {
       el.querySelector('.box').innerHTML = `<div class="t">改名</div><input id="rn" value="${esc(s.name)}" maxlength="40" enterkeyhint="done"><button class="on" id="rok">好</button>`;
       const inp = el.querySelector('#rn'); inp.focus(); inp.select();
       const ok = async () => { const v = inp.value.trim(); if (!v) return; el.remove(); manage(num, 'rename', v); };
       el.querySelector('#rok').onclick = ok; inp.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) ok(); };
     } else if (a === 'task_group') {
+      if (Object.keys(projects).length) {
+        el.querySelector('.box').innerHTML = '<div class="t">移到项目</div>' + Object.keys(projects).map(n =>
+          '<button data-move="' + esc(n) + '" class="' + (n === s.task_group ? 'on' : '') + '">' + esc(n) + '</button>').join('');
+        el.querySelectorAll('[data-move]').forEach(button => button.onclick = async () => {
+          if (await manage(num, 'task_group', button.dataset.move)) el.remove();
+        });
+        return;
+      }
       const names = [...new Set(sessions.map(x => x.task_group).filter(Boolean))];
       el.querySelector('.box').innerHTML = `<div class="t">移到任务分组</div><input id="tg" list="taskNames" value="${esc(s.task_group || '')}" maxlength="24" placeholder="选择已有任务，或输入新任务名"><datalist id="taskNames">${names.map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist><button class="on" id="tgok">保存</button>`;
       const inp = el.querySelector('#tg'); inp.focus();
@@ -262,7 +339,10 @@ function rowMenu(num) {
       el.remove();
       if (await manage(num, 'delete')) {
         speechPlayer.deleted(num);
-        if (sel === num) goList();
+        if (sel === num) {
+          if (isSinglePane()) { openNew(true, '', true); openDrawer(true); }
+          else openNew(true);
+        }
         toast(`已删除“${s.name.slice(0, 10)}${s.name.length > 10 ? '…' : ''}”`, '撤销', () => restore(num));
       }
     }
@@ -289,17 +369,17 @@ const hl = (t, q) => { const i = t.toLowerCase().indexOf(q.toLowerCase()); retur
 async function renderSearch() {
   const q = query, page = searchPage, seq = ++searchSeq;
   if (!$('#list').querySelector('.sres')) $('#list').innerHTML = '<div class="note sres" style="padding:10px">搜索中…</div>';
-  let d; try { d = await api('search?' + new URLSearchParams({q, page})); } catch (e) { return; }
+  let d; try { d = await api('search?' + new URLSearchParams({q, page, ...(activeProject ? {project: activeProject} : {})})); } catch (e) { return; }
   if (seq !== searchSeq || q !== query) return;
   const label = page > 1 ? `第 ${page} 页` : '';
   const pager = page > 1 || d.more ? `<div class="search-pages">
     ${page > 1 ? '<button class="pill" data-page="-1">上一页</button>' : ''}
     ${label}${d.more ? '<button class="pill" data-page="1">下一页</button>' : ''}</div>` : '';
-  const row = (r, del) => `<button class="item ${del || r.snippet ? '' : 'one'}" data-n="${r.num}" ${r.target ? `data-target="${esc(r.target)}" data-query="${esc(q)}"` : ''} ${del ? 'data-del="1"' : ''}><span class="tx"><div class="nl"><span class="nm">${hl(r.name, q)}</span>${engTag(r.engine)}<span class="tm">${del ? '' : esc(ago(r.updated))}</span></div>
+  const row = (r, del) => { const ek = engKey(r.engine); return `<button class="item ${del || r.snippet ? '' : 'one'}" data-n="${r.num}"${ek ? ` data-engine="${ek}"` : ''} ${r.target ? `data-target="${esc(r.target)}" data-query="${esc(q)}"` : ''} ${del ? 'data-del="1"' : ''}><span class="tx"><div class="nl"><span class="nm">${hl(r.name, q)}</span><span class="tm">${del ? '' : esc(ago(r.updated))}</span></div>
     ${del ? `<div class="st">${r.hidden_at ? agoDays(r.hidden_at).replace('动过', '') + '删除 · 点一下找回' : '已删除 · 点一下找回'}</div>` : ''}
-    ${r.snippet ? `<div class="hit">${r.who === 'you' ? '你' : '回复'}：${hl(r.snippet, q)}</div>` : ''}</span></button>`;
+    ${r.snippet ? `<div class="hit">${r.who === 'you' ? '你' : '回复'}：${hl(r.snippet, q)}</div>` : ''}</span></button>`; };
   const parts = [['标题里有', d.title, false, d.counts?.title], ['说过的话里有', d.said, false, d.counts?.said], ['已删除里也有', d.deleted, true, d.counts?.deleted]].filter(([, xs]) => xs.length);
-  const extra = XE.collect('search', q), lib = extra.map(x => x.html || '').join('');
+  const extra = activeProject ? [] : XE.collect('search', q), lib = extra.map(x => x.html || '').join('');
   $('#list').innerHTML = `<div class="sres"></div>` + (lib + parts.map(([t, xs, del, count]) => `<div class="label">${t}（${count ?? xs.length}）</div>` + xs.map(r => row(r, del)).join('')).join('')
     || (page === 1 ? `<div class="note" style="padding:10px">没找到“${esc(q)}”</div>` : ''));
   $('#list').insertAdjacentHTML('beforeend', pager);
@@ -334,11 +414,18 @@ async function loadSessions() {
     const d = await api('sessions');
     if (request < sessionsApplied) return;
     sessionsApplied = request;
+    sendReceiptsSupported = d.send_receipts === true;
     if (d.me) { me = d.me; document.documentElement.classList.toggle('fenced', me.role === 'user'); }
-    sessions = d.sessions; folders = d.folders; autoWhere = d.auto_where !== false; limits = d.limits || []; limitsGpt = d.limits_gpt || []; hasGpt = !!d.has_gpt;
+    sessions = d.sessions; folders = d.folders; autoWhere = d.auto_where !== false; limits = d.limits || []; limitsGpt = d.limits_gpt || []; limitsGemini = d.limits_gemini || []; hasGpt = !!d.has_gpt; hasGemini = !!d.has_gemini;
+    codexModels = (d.codex_models || []).filter(([id]) => !/luna/i.test(id));
+    geminiModels = d.gemini_models || [];
+    geminiDefault = d.gemini_default || 'gemini-4-neon';
     modelOpts = (d.models || modelOpts).filter(([id]) => !/luna/i.test(id));
+    projects = me.role === 'admin' ? (d.projects || {}) : {};
+    try { activeProject = sessionStorage.getItem('taskProject:' + me.name) || ''; } catch (_) {}
+    if (!Object.hasOwn(projects, activeProject)) activeProject = '';
     XE.emit('sessions', d); renderSide(); renderQuota(); headStatus(); watchStatus();
-    if (d.task_grouping && me.role === 'admin' && sessions.some(s => !s.task_group)) organizeTasks();
+    if (d.task_grouping && me.role === 'admin' && sessions.some(s => !s.task_group || (Object.keys(projects).length && !Object.hasOwn(projects, s.task_group)))) organizeTasks();
   }
   catch (e) { if (e.message !== 'login') console.warn(e); }
 }

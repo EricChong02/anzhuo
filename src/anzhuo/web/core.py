@@ -18,7 +18,8 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from .. import thread, usage
+from .. import thread, translate, usage
+from ..engines.base import strip_handoff
 from ..push import Push
 from ..searchindex import SearchIndex
 from ..speech import Speech
@@ -34,11 +35,12 @@ from .rewind import RewindMixin
 from .admin import AdminMixin
 from .quick import QuickMixin
 from .memory import MemoryMixin
+from .shares import SharesMixin
 
 log = logging.getLogger(__name__)
 
 
-class Web(AuthMixin, AudioMixin, TurnsMixin, ThreadsMixin, ListingMixin, ActionsMixin, RewindMixin, AdminMixin, QuickMixin, MemoryMixin):
+class Web(AuthMixin, AudioMixin, TurnsMixin, ThreadsMixin, ListingMixin, ActionsMixin, RewindMixin, AdminMixin, QuickMixin, MemoryMixin, SharesMixin):
     def __init__(self, base: str, port: int, data_dir: Path,
                  user: str = "", pw_hash: str = "", watch_host: str = "", accounts: dict[str, dict] | None = None,
                  save_hash=None, web_prefix: str = ""):
@@ -58,6 +60,7 @@ class Web(AuthMixin, AudioMixin, TurnsMixin, ThreadsMixin, ListingMixin, Actions
         self.all_fails: list[float] = []
         self.base = base.rstrip("/")
         self.port = port
+        self.watch_host = watch_host
         self.turns_dir = data_dir / "turns"
         self.store_path = data_dir / "web.json"
         self.push = Push(data_dir / "push.json", self.base or "https://localhost", mirror=watch_host)
@@ -93,6 +96,7 @@ class Web(AuthMixin, AudioMixin, TurnsMixin, ThreadsMixin, ListingMixin, Actions
         self.search_index = SearchIndex(data_dir / "search.db")   # 搜索用：各对话里说过的话
         self.watch: dict[int, float] = {}  # 你正开着看的对话 → 网页最近一次报“我在看”的时间
         self._quick_pending: dict[str, dict] = {}  # 快捷指令一次分享多个文件时先攒着
+        self._send_tasks: dict[tuple, asyncio.Task] = {}
 
     def watching(self, num: int) -> bool:
         """你正开着这个对话、页面在前台（网页每 15 秒报一次）：做完就不再弹通知、不发钉钉。"""
@@ -109,7 +113,8 @@ class Web(AuthMixin, AudioMixin, TurnsMixin, ThreadsMixin, ListingMixin, Actions
         except (OSError, json.JSONDecodeError):
             d = {}
         return {"sessions": d.get("sessions", {}), "devices": d.get("devices", {}), "disabled": d.get("disabled", []),
-                "shares": d.get("shares", {}), "rate2": d.get("rate2")}
+                "shares": d.get("shares", {}), "rate2": d.get("rate2"),
+                "send_receipts": d.get("send_receipts", {})}
 
     def _save(self) -> None:
         now = time.time()
@@ -215,13 +220,15 @@ class Web(AuthMixin, AudioMixin, TurnsMixin, ThreadsMixin, ListingMixin, Actions
 
     async def _icon(self, request: web.Request) -> web.StreamResponse:
         name = "icon-512.png" if request.path.endswith("512.png") else "icon.png"
-        return web.FileResponse(Path(__file__).parent.parent / "static" / name, headers={"Cache-Control": "max-age=86400"})
+        cache = "public, max-age=86400" if request.query.get("v") else "no-cache"
+        return web.FileResponse(Path(__file__).parent.parent / "static" / name, headers={"Cache-Control": cache})
 
     async def _manifest(self, request: web.Request) -> web.Response:
-        return web.json_response({"name": "远窗", "short_name": "远窗", "start_url": f"{self.px}/", "display": "standalone",
-                                  "background_color": "#d5dee5", "theme_color": "#d5dee5",
+        return web.json_response({"id": f"{self.px}/", "scope": f"{self.px}/", "name": "远窗", "short_name": "远窗", "start_url": f"{self.px}/", "display": "standalone",
+                                  "background_color": "#ffffff", "theme_color": "#ffffff",
                                   "icons": [{"src": f"{self.px}/icon.png", "sizes": "180x180", "type": "image/png"},
-                                            {"src": f"{self.px}/icon-512.png", "sizes": "512x512", "type": "image/png"}]})
+                                            {"src": f"{self.px}/icon-512.png", "sizes": "512x512", "type": "image/png"}]},
+                                 headers={"Cache-Control": "no-cache"})
 
     async def _sw(self, request: web.Request) -> web.Response:
         # 点通知：先把要打开的对话编号记进缓存（iPhone 冷启动时不一定带上地址），再叫醒已开着的页面或新开一个
@@ -318,7 +325,7 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
         resp = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store",
                                            "X-Accel-Buffering": "no"})
         await resp.prepare(request)
-        last_s = last_t = last_p = None
+        last_s = last_t = last_p = last_th = None
         beat = time.time()
         try:
             while True:
@@ -334,10 +341,16 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
                             await resp.write(b"event: t\ndata: 1\n\n")
                         last_t = sig_t
                     t = self.bridge.runner.turns.get(num)
-                    part = t.partial if t else ""
+                    part = strip_handoff(t.partial) if t else ""
                     if part != last_p:
                         await resp.write(b"event: p\ndata: " + json.dumps({"text": part}, ensure_ascii=False).encode() + b"\n\n")
                         last_p = part
+                    raw_th = getattr(t, "partial_thought", "") if t else ""
+                    th_wait = bool(raw_th) and translate.needs_translation(raw_th)
+                    th_val = ("", True) if th_wait else (raw_th, False)
+                    if th_val != last_th:
+                        await resp.write(b"event: th\ndata: " + json.dumps({"text": th_val[0], "wait": th_val[1]}, ensure_ascii=False).encode() + b"\n\n")
+                        last_th = th_val
                 if time.time() - beat > 15:
                     await resp.write(b": ping\n\n")
                     beat = time.time()
@@ -352,6 +365,8 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
         if request.path in self.public:
             return await handler(request)
         if request.path.startswith(f"{self.px}/q/"):   # 快捷指令上传：令牌就是凭据，不走登录
+            return await handler(request)
+        if request.path.startswith(f"{self.web_prefix}/s/"):   # 只读对话分享快照：随机短码即凭据，公开可读
             return await handler(request)
         if not self._logged_in(request):
             return self._denied(request)
@@ -386,6 +401,7 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
         app.router.add_get(f"{P}/icon-512.png", self._icon)
         app.router.add_get(f"{P}/manifest.json", self._manifest)
         app.router.add_get(f"{P}/sw.js", self._sw)
+        app.router.add_get(f"{P}/vendor/mermaid.min.js", self._vendor_mermaid)
         app.router.add_get(f"{P}/health", self._health)
         app.router.add_get(f"{P}/api/push/key", self._api_push_key)
         app.router.add_post(f"{P}/api/push", self._api_push)
@@ -394,6 +410,13 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
         app.router.add_post(f"{P}/api/devices/logout", self._api_device_logout)
         app.router.add_get(f"{P}/api/memory", self._api_memory)
         app.router.add_post(f"{P}/api/memory", self._api_memory)
+        app.router.add_get(f"{P}/api/shares", self._api_shares_list)
+        app.router.add_post(f"{P}/api/shares", self._api_shares_create)
+        app.router.add_get(f"{P}/api/shares/preview/{{num:\\d+}}", self._api_share_preview)
+        app.router.add_post(f"{P}/api/shares/{{sid}}/revoke", self._api_shares_revoke)
+        app.router.add_get(f"{self.web_prefix}/s/{{sid}}", self._share_public_page)
+        app.router.add_get(f"{self.web_prefix}/s/{{sid}}/", self._share_public_page)
+        app.router.add_get(f"{self.web_prefix}/s/{{sid}}/assets/{{name}}", self._share_public_asset)
         app.router.add_get(f"{P}/api/sessions", self._api_sessions)
         app.router.add_post(f"{P}/api/task-groups", self._api_task_groups)
         app.router.add_get(f"{P}/api/events", self._api_events)
@@ -407,6 +430,7 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
         app.router.add_get(f"{P}/audio/{{key}}.mp3", self._audio)
         app.router.add_get(f"{P}/api/search", self._api_search)
         app.router.add_post(f"{P}/api/send", self._api_send)
+        app.router.add_get(f"{P}/api/send", self._api_send_status)
         app.router.add_post(f"{P}/q/{{token}}", self._api_quick)
         app.router.add_get(f"{P}/q/{{token}}/options", self._api_quick_options)
         app.router.add_get(f"{P}/share/{{num:\\d+}}", self._quick_open)
@@ -459,6 +483,15 @@ self.addEventListener('activate', e => e.waitUntil(clients.claim()));
             app.router.add_route("*", "/{tail:.*}", fallbacks[0])
         app.on_cleanup.append(self._ext_close)
         return app
+
+    async def _vendor_mermaid(self, request: web.Request) -> web.StreamResponse:
+        """按需提供本地缓存的 Mermaid 渲染库（无图时不请求；未缓存时返回 404 由前端降级 CDN/源码）。"""
+        for path in (self.store_path.parent / "vendor" / "mermaid.min.js",
+                     Path(__file__).resolve().parent.parent / "static" / "vendor" / "mermaid.min.js"):
+            if path.is_file():
+                return web.FileResponse(path, headers={"Content-Type": "application/javascript; charset=utf-8",
+                                                       "Cache-Control": "public, max-age=604800"})
+        raise web.HTTPNotFound()
 
     async def _ext_static(self, request: web.Request) -> web.StreamResponse:
         name = request.path[len(self.px) + len("/ext/"):].split("/", 1)[0]

@@ -24,7 +24,7 @@ def setup(tmp_path, monkeypatch):
     with (source / 'unrelated.bin').open('wb') as blob:
         blob.truncate(52 * 1024 * 1024)
     registry = Registry(tmp_path / 'data' / 'sessions.json')
-    parent = registry.add(Session(registry.reserve_num(), '主任务', str(source)))
+    parent = registry.add(Session(registry.reserve_num(), '主任务', str(source), engine='gemini'))
 
     async def done(session, turn):
         pass
@@ -40,6 +40,7 @@ def setup(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, 'refresh_usage', refresh)
     monkeypatch.setattr(runner, 'refresh_gpt_usage', refresh)
+    monkeypatch.setattr(runner, 'refresh_gemini_usage', refresh)
     return source, runner, parent
 
 
@@ -158,8 +159,9 @@ def test_parent_stop_also_stops_child_dialogue(setup, monkeypatch):
 def test_runner_blocks_fenced_and_stopped(tmp_path):
     async def go():
         runner = Runner(Registry(tmp_path / 'sessions.json'), None)
-        for session, turn in [(Session(1, '受限', str(tmp_path), root=str(tmp_path)), Turn(started=0)),
-                              (Session(2, '停止', str(tmp_path)), Turn(started=0, interrupted=True))]:
+        for session, turn in [(Session(1, '受限', str(tmp_path), root=str(tmp_path), engine='gemini'), Turn(started=0)),
+                              (Session(2, '停止', str(tmp_path), engine='gemini'), Turn(started=0, interrupted=True)),
+                              (Session(3, '已是GPT', str(tmp_path), engine='codex'), Turn(started=0))]:
             result = await runner._delegate_code(session, turn, args())
             assert result['state'] == 'skipped' and not hasattr(runner, 'code_delegate')
 
@@ -189,16 +191,6 @@ def test_delegated_codex_uses_restricted_connection_settings():
         assert not seen[0]['config']['features']['multi_agent']
 
     asyncio.run(go())
-
-
-def test_sdk_exposes_only_unfenced_tool(tmp_path, monkeypatch):
-    from anzhuo.engines import claude
-    monkeypatch.setattr(claude, 'create_sdk_mcp_server', lambda name, tools: tools)
-    runner = Runner(Registry(tmp_path / 'sessions.json'), None)
-    normal = claude.ClaudeEngine.tools(runner, Turn(started=0), Session(1, '普通', str(tmp_path)))
-    restricted = claude.ClaudeEngine.tools(runner, Turn(started=0), Session(2, '受限', str(tmp_path), root=str(tmp_path)))
-    assert 'delegate_code' in {t.name for t in normal}
-    assert 'delegate_code' not in {t.name for t in restricted}
 
 
 def test_reported_out_of_scope_edit_requires_parent_attention(setup, monkeypatch):

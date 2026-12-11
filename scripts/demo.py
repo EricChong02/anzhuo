@@ -82,7 +82,7 @@ class Fake:
     async def run(self, s, job, turn):
         turn.steps += ["看 README.md", "改 README.md"]
         await asyncio.sleep(1.2)
-        turn.final_text = "收到。这是演示模式，我不会真的去做事——装好 Claude Code 并运行 `anzhuo run` 后，这里就是真的 AI 在回答你。"
+        turn.final_text = "收到。这是演示模式，我不会真的去做事——配好引擎并运行 `anzhuo run` 后，这里就是真的 AI 在回答你。"
         s.claude_id = s.claude_id or f"demo-{s.num}"
 
 

@@ -1,7 +1,7 @@
-"""远窗（远窗）：在手机或网页上给电脑里的 Claude Code / Codex 派活、收结果。
+"""远窗（anzhuo）：在手机或网页上给电脑里的 AI 派活、收结果。
 
   anzhuo run      常驻运行（开机自启用这个）
-  anzhuo check    核对配置、密码、Claude 登录，以及钉钉（如果开了）
+  anzhuo check    核对配置、密码、引擎，以及钉钉（如果开了）
   anzhuo passwd   设置网页登录的账号和密码
   anzhuo whoami   临时运行，打印给机器人发消息的人的钉钉 ID（用钉钉时才需要，首次配置用）
 """
@@ -19,15 +19,10 @@ from pathlib import Path
 from .config import CONFIG_PATH, DATA_DIR, load_config, read_secret, read_web_hash, web_accounts
 
 
-def _claude_logged_in() -> str:
-    import claude_agent_sdk
-    cli = Path(claude_agent_sdk.__file__).parent / "_bundled" / ("claude.exe" if sys.platform.startswith("win") else "claude")
-    r = subprocess.run([str(cli), "auth", "status"], capture_output=True, text=True, timeout=30)
-    try:
-        j = json.loads(r.stdout)
-        return f"已登录（{j.get('authMethod')}）" if j.get("loggedIn") else "未登录：运行 scripts/claude_login.sh"
-    except json.JSONDecodeError:
-        return f"查不到：{r.stdout[:100]}{r.stderr[:100]}"
+def _engines_status() -> str:
+    from . import engines
+    parts = [f"{e.label}: {'可用' if e.available() else '未安装'}" for e in engines.known() if e is not engines.LUNA]
+    return "，".join(parts) or "无可用引擎"
 
 
 def check() -> int:
@@ -77,7 +72,7 @@ def check() -> int:
         if not cfg.web_base:
             ok = False
             print("  网页和钉钉都没开，远窗没有入口：至少开一个")
-    print(f"Claude：{_claude_logged_in()}")
+    print(f"引擎：{_engines_status()}")
     print(f"数据目录：{DATA_DIR}")
     return 0 if ok else 1
 
@@ -151,7 +146,7 @@ def run() -> int:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="anzhuo", description="远窗（远窗）：在手机或网页上给电脑里的 Claude Code / Codex 派活")
+    ap = argparse.ArgumentParser(prog="anzhuo", description="远窗：在手机或网页上给电脑里的 AI 派活")
     ap.add_argument("command", choices=["run", "check", "passwd", "whoami"])
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()

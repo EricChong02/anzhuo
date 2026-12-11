@@ -7,7 +7,7 @@ import secrets
 import time
 from pathlib import Path
 
-from claude_agent_sdk import tool
+from .engines.base import tool
 
 from . import helpers
 
@@ -15,8 +15,8 @@ KINDS = ('extract', 'format', 'summarize', 'classify')
 
 
 RULES = '''协作分工：明确、可自动核验的提取、格式转换、资料摘要、分类任务可用 delegate_simple 交给 GPT Luna；
-只传必要资料和明确验收标准，不传整段对话，不让它推断未知事实。独立后端、算法、脚本、测试和批量机械活可优先用 delegate_code 交 Codex（用 ChatGPT 额度）。
-小到几条命令就能完成、强依赖当前上下文的事直接做。不要为委派而拆碎任务；等待期间不修改同一文件范围。
+只传必要资料和明确验收标准，不传整段对话，不让它推断未知事实。仅当遇到成块的重型后端/复杂算法、数据处理或耗步数的批量机械活（多文件扫描、批量写测试或脚本）时，才用 delegate_code 交 Codex（用 ChatGPT 额度）。
+常规接口、前后端衔接逻辑、小脚本，或小到几条命令就能完成、强依赖当前上下文的事直接自己做。不要为委派而拆碎任务；等待期间不修改同一文件范围。
 拿到结果后先用程序或测试验收，检查关键改动；用 review_delegation 记录通过或不通过，这只是你的验收报告，不冒充独立验证。
 确有具体问题最多追加一次修正；仍失败由主任务接回，不在模型之间循环转派。不再继续委派的子任务禁止再次分派。
 '''
@@ -143,6 +143,35 @@ def tools(runner, session, turn):
         'required':['backend','job_id','accepted','evidence']}
     return [tool('delegate_simple', '委派可核验的简单文本任务给 GPT Luna，不读取文件，不执行命令；仅发送必要资料。', simple_schema)(response(run_simple)),
             tool('review_delegation', '主任务核验委派成果后，记录是否通过及实际验收依据。', review_schema)(response(lambda args: review(runner.registry.path.parent,session,turn,args)))]
+
+
+def code_tool(runner, session, turn):
+    """主会话向 Codex 委派成块代码任务的工具（面向 Gemini 等非 Codex 主对话）。"""
+    if not session or session.root or session.owner != 'admin' or session.engine not in ('claude', 'gemini'):
+        return None
+    from .code_delegate import KINDS as CODE_KINDS
+
+    async def run_code(args):
+        try:
+            result = await runner._delegate_code(session, turn, args)
+            return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}],
+                    'isError': result.get('state') in ('failed', 'cancelled', 'timeout')}
+        except (ValueError, OSError, KeyError) as exc:
+            return {'content': [{'type': 'text', 'text': str(exc)}], 'isError': True}
+
+    schema = {
+        'type': 'object',
+        'properties': {
+            'kind': {'type': 'string', 'enum': list(CODE_KINDS)},
+            'task': {'type': 'string'},
+            'why': {'type': 'string'},
+            'paths': {'type': 'array', 'items': {'type': 'string'}},
+            'acceptance': {'type': 'string'},
+            'job_id': {'type': 'string'},
+        },
+        'required': ['kind', 'task', 'why', 'paths', 'acceptance'],
+    }
+    return tool('delegate_code', '仅委派独立成块的重型后端、复杂算法、数据处理、性能优化或批量机械代码活给 Codex（ChatGPT 额度）；常规前后端衔接和小脚本由主会话直接完成，委派完成后由主会话核验测试。', schema)(run_code)
 
 
 def summary(root: Path, since: float, main_rows: list[dict]) -> dict:

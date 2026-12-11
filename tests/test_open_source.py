@@ -52,16 +52,14 @@ def test_translation_is_off_by_default(monkeypatch):
 
 def test_instructions_are_neutral():
     from anzhuo.engines.base import codex_instructions
-    from anzhuo.engines.claude import build_instructions
-    for text in (build_instructions(), codex_instructions()):
-        assert "要你定" in text and "A. " in text
-        for personal in ("提交、推送、上线", "restart_when_idle", "已授权"):
-            assert personal not in text            # 内置规则里不替用户预先授权任何事
-    assert "mcp__anzhuo__update_plan" in build_instructions()
-    assert build_instructions("English").startswith("回复一律用English")
-    assert not build_instructions("").startswith("回复一律用")      # 语言写空 = 不指定
+    text = codex_instructions()
+    assert "要你定" in text and "A. " in text
+    for personal in ("提交、推送、上线", "restart_when_idle", "已授权"):
+        assert personal not in text            # 内置规则里不替用户预先授权任何事
+    assert codex_instructions("English").startswith("回复一律用English")
+    assert not codex_instructions("").startswith("回复一律用")      # 语言写空 = 不指定
     mine = "小改动做完直接提交，不用问我。"
-    assert mine in build_instructions(extra=mine) and mine in codex_instructions(extra=mine)
+    assert mine in codex_instructions(extra=mine)
 
 
 def test_reviewer_policy_is_opt_in():

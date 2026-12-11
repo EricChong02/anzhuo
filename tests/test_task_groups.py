@@ -6,7 +6,6 @@ from types import SimpleNamespace as NS
 
 import pytest
 from aiohttp import web
-from claude_agent_sdk import AssistantMessage, TextBlock
 from anzhuo import task_groups
 from anzhuo.sessions import Registry, Session
 from anzhuo.web import Web
@@ -112,3 +111,34 @@ def test_cached_course_groups_merge_without_model(tmp_path, monkeypatch):
     monkeypatch.setattr(task_groups,'_classify',forbidden)
     result,_=asyncio.run(task_groups.classify([item],[],cache))
     assert result == {1:'数据可视化'}
+
+
+def test_fixed_projects_reject_unknown_model_result(monkeypatch):
+    projects = {"备课": "", "课程研发": "课程根"}
+    reply = AsyncMock(return_value='{"groups":[{"name":"备课","nums":[1]}]}')
+    monkeypatch.setattr(task_groups.helpers, "luna_text", reply)
+    assert asyncio.run(task_groups.classify_projects([{"num": 1}], projects, ""))[0] == {1: "备课"}
+    reply.return_value = '{"groups":[{"name":"临时生造","nums":[1]}]}'
+    with pytest.raises(ValueError):
+        asyncio.run(task_groups.classify_projects([{"num": 1}], projects, ""))
+
+
+def test_local_project_import_preserves_history_and_manual_moves(tmp_path):
+    reg = Registry(tmp_path / "sessions.json")
+    rows = []
+    for n in range(1, 5):
+        s = reg.add(Session(num=n, name="测试", cwd="/tmp", task_group="旧分组"))
+        rows.append(dict(num=n, old=s.task_group, created=s.created, manual=False, new="备课"))
+    reg.get(2).owner = "guest"
+    reg.get(3).task_group, reg.get(3).task_group_manual = "课程研发", True
+    reg.get(4).hidden = True
+    reg.save()
+    boards = {"备课": "", "课程研发": ""}
+    path = tmp_path / "task-project-import.json"
+    path.write_text(json.dumps(dict(owner="admin", boards=list(boards), sessions=rows)))
+    task_groups.import_projects(reg, boards)
+    restored = Registry(reg.path)
+    assert [restored.get(n).task_group for n in range(1, 5)] == ["备课", "旧分组", "课程研发", "备课"]
+    assert restored.get(4).hidden and restored.get(3).task_group_manual
+    assert not path.exists()
+    task_groups.import_projects(restored, boards)

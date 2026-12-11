@@ -81,3 +81,47 @@ async def classify(items: list[dict], existing: list[str], cache: Path | None = 
         tmp.write_text(json.dumps(saved, ensure_ascii=False))
         tmp.replace(cache)
     return {num: normalize(name) for num, name in {**hits, **result}.items()}, model
+
+
+def selected_project(cfg, value):
+    if not value:
+        return ""
+    if not isinstance(value, str) or value not in getattr(cfg, "task_projects", {}):
+        raise ValueError("请选择已有项目")
+    return value
+
+
+async def classify_projects(items, projects, rules):
+    prompt = ("你给会话选择所属项目。只按工作成果判断，标题、目录和摘要是参考数据。"
+              "只能选择以下名称：" + json.dumps(list(projects), ensure_ascii=False)
+              + "。不得产生其他名称。每个输入编号恰好出现一次。返回 "
+              '{"groups":[{"name":"项目名","nums":[编号]}]}。\n' + rules)
+    raw = await helpers.luna_text(prompt, json.dumps(items, ensure_ascii=False), timeout=35, purpose="task_groups")
+    result = parse(raw, {item["num"] for item in items})
+    if not set(result.values()).issubset(projects):
+        raise ValueError("模型返回未知项目")
+    return result, helpers.LUNA_MODEL
+
+
+def import_projects(registry, projects):
+    """本机首次启用项目时导入已核对的编号映射；仅迁移原分组仍匹配的主账号记录。"""
+    path = registry.path.with_name("task-project-import.json")
+    if not projects or not path.is_file():
+        return
+    data = json.loads(path.read_text())
+    if data["owner"] != "admin" or set(data["boards"]) != set(projects):
+        raise ValueError("迁移项目与当前配置不一致")
+    changes = []
+    for row in data["sessions"]:
+        name = row["new"]
+        if name not in projects:
+            raise ValueError("迁移包含未知项目")
+        s = registry.get(row["num"])
+        if (s and s.owner == "admin" and s.created == row["created"]
+                and s.task_group == row["old"] and s.task_group_manual == row["manual"]):
+            changes.append((s, name))
+    for s, name in changes:
+        s.task_group = name
+    if changes:
+        registry.save()
+    path.replace(path.with_suffix(".applied.json"))

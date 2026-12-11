@@ -49,6 +49,24 @@ class RewindMixin:
         if not eng.can_fork:
             return web.json_response({"ok": False, "error": f"{eng.label} 的对话暂不支持分叉"})
         to = str((await request.json()).get("to") or "")
+        if eng.history == "records" and p.engine != engines.CODEX.name:   # Gemini 等 ACP：支持从头或从最新一条回复分叉
+            records = self._records(p.num)
+            ids = [r["id"] for r in records]
+            if to:
+                if not p.acp_id:
+                    return web.json_response({"ok": False, "error": "这个对话还没有记录"})
+                if not ids or to != ids[-1]:
+                    return web.json_response({"ok": False, "error": f"{eng.label} 目前只支持从最新一条回复或从头分叉"})
+            kept = list(ids) if to else []
+            now = time.time()
+            s = Session(num=b.registry.reserve_num(), name=p.name[:8] + "·分叉", cwd=p.cwd, owner=p.owner, root=p.root,
+                        add_dirs=list(p.add_dirs), engine=p.engine, model=p.model, effort=p.effort,
+                        acp_id=p.acp_id if to else "", codex_records=kept,
+                        task_group=p.task_group, task_group_manual=p.task_group_manual,
+                        fork_from=p.num, forking=bool(to), rewind_at=to,
+                        rewind_note=f"从 #{p.num}「{p.name}」分叉", renamed=True, titled=True, seen=now, updated=now)
+            b.registry.add(s)
+            return web.json_response({"ok": True, "num": s.num, "name": s.name})
         if eng.history == "records":   # GPT：按远窗的每轮记录找轮次，下一句时 thread/fork 出新分支
             try:
                 cut = await self._codex_target(p, to) if to else ""
@@ -61,6 +79,7 @@ class RewindMixin:
             s = Session(num=b.registry.reserve_num(), name=p.name[:8] + "·分叉", cwd=p.cwd, owner=p.owner, root=p.root,
                         add_dirs=list(p.add_dirs), engine=p.engine, model=p.model, effort=p.effort,
                         codex_id=p.codex_id if to else None, codex_isolated=p.codex_isolated if to else False, codex_records=kept, codex_cut_turn=cut,
+                        task_group=p.task_group, task_group_manual=p.task_group_manual,
                         fork_from=p.num, forking=bool(to), rewind_at=to,
                         rewind_note=f"从 #{p.num}「{p.name}」分叉", renamed=True, titled=True, seen=now, updated=now)
             b.registry.add(s)
@@ -74,6 +93,7 @@ class RewindMixin:
         now = time.time()
         s = Session(num=b.registry.reserve_num(), name=(p.name[:8] + "·分叉"), cwd=p.cwd, add_dirs=list(p.add_dirs),
                     owner=p.owner, root=p.root, claude_id=p.claude_id if to else None, model=p.model, effort=p.effort, renamed=True, titled=True,
+                    task_group=p.task_group, task_group_manual=p.task_group_manual,
                     worked=p.worked, seen=now, updated=now, fork_from=p.num, forking=bool(to), rewind_at=to,
                     rewind_note=f"从 #{p.num}「{p.name}」分叉")
         b.registry.add(s)
@@ -165,10 +185,15 @@ class RewindMixin:
     async def _rewind_codex(self, s, data: dict) -> web.Response:
         b = self.bridge
         to = str(data.get("to") or "")
-        try:
-            cut = await self._codex_target(s, to)
-        except (ValueError, RuntimeError) as e:
-            return web.json_response({"ok": False, "error": str(e)})
+        cut = ""
+        if s.engine == engines.CODEX.name:
+            try:
+                cut = await self._codex_target(s, to)
+            except (ValueError, RuntimeError) as e:
+                return web.json_response({"ok": False, "error": str(e)})
+        else:
+            if not s.acp_id or not any(r["id"] == to for r in self._records(s.num)):
+                return web.json_response({"ok": False, "error": "找不到那条回复，原对话未改动"})
         while b.runner.unqueue_last(s.num):
             pass
         if b.runner.busy(s.num):

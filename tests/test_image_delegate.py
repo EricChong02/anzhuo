@@ -172,17 +172,3 @@ def test_restart_marks_unfinished_without_resubmitting(tmp_path):
     (records / 'job.json').write_text(json.dumps(dict(job_id='job', state='running')))
     d.ImageDelegator(records)
     assert json.loads((records / 'job.json').read_text())['state'] == 'interrupted'
-
-
-def test_claude_image_prompt_includes_reference_paths(tmp_path):
-    ref = tmp_path / 'input.png'
-    ref.write_bytes(PNG)
-    async def go():
-        from anzhuo.engines import CLAUDE
-        from anzhuo.sessions import Job
-        rows = [r async for r in CLAUDE.prompt(Job(text='修改这张照片', images=[ref]))]
-        content = rows[0]['message']['content']
-        assert content[0]['type'] == 'image'
-        assert str(ref.resolve()) in content[1]['text']
-        assert content[-1]['text'] == '修改这张照片'
-    asyncio.run(go())

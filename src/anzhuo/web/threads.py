@@ -16,6 +16,7 @@ from .. import engines, thread, translate
 from ..cleanup import attachment_expired
 from ..sessions import COMPACT
 from ..cards import parse_decision, suggested_reply
+from ..engines.base import same_reply, strip_handoff
 from ..engines.claude import NOISE
 from ..folders import display
 from ..report import EFFORT_CN, live_agents
@@ -29,25 +30,30 @@ log = logging.getLogger(__name__)
 
 
 def _main_reply(entry: dict) -> bool:
-    return entry.get("kind") == "say" and not entry.get("sub")
+    return entry.get("kind") == "say" and not entry.get("sub") and not entry.get("filler")
 
 
-def _progress_item(entry: dict, before: list[dict]) -> dict:
-    return {"who": "progress", "text": entry["text"], "ts": entry.get("t") or 0, "before": before}
+def _progress_item(entry: dict, before: list[dict]) -> dict | None:
+    text = strip_handoff(entry["text"])
+    if not text:
+        return None
+    return {"who": "progress", "text": text, "ts": entry.get("t") or 0, "before": before}
 
 
 def _process_entry(entry: dict, limit: int | None = None) -> dict:
     return {"k": entry["kind"], "text": str(entry.get("text", ""))[:limit],
             **({"detail": entry["detail"]} if entry.get("detail") else {}),
-            **({"sub": entry["sub"]} if entry.get("sub") else {})}
+            **({"sub": entry["sub"]} if entry.get("sub") else {}),
+            **({"status": entry["status"]} if entry.get("status") else {})}
 
 
 def _insert_live_replies(items: list[dict], timeline: list[dict]) -> tuple[list[dict], list[dict]]:
     messages, process = [], []
     for entry in timeline:
         if _main_reply(entry):
-            messages.append(_progress_item(entry, process))
-            process = []
+            if item := _progress_item(entry, process):
+                messages.append(item)
+                process = []
         elif entry.get("kind") in ("think", "say", "do"):
             process.append(_process_entry(entry))
     replies = iter(messages)
@@ -137,15 +143,16 @@ class ThreadsMixin:
                 image_index += len(paths)
             elif _main_reply(e):
                 if e.get("phase") != "final_answer":
-                    dialogue.append(_progress_item(e, process[-80:]))
-                    process = []
+                    if item := _progress_item(e, process[-80:]):
+                        dialogue.append(item)
+                        process = []
                 elif not final_seen:
                     final_seen = True
                     if any(item["who"] == "progress" for item in dialogue):
                         before, process = process[-80:], []
             elif kind in ("think", "say", "do"):
                 process.append(_process_entry(e, 1500))
-        if dialogue and dialogue[-1]["who"] == "progress" and dialogue[-1]["text"].strip() == final.strip():
+        if dialogue and dialogue[-1]["who"] == "progress" and same_reply(dialogue[-1]["text"], final):
             last = dialogue.pop()
             if any(item["who"] == "progress" for item in dialogue):
                 before = last["before"]
@@ -232,7 +239,9 @@ class ThreadsMixin:
             raise web.HTTPBadRequest()
         page = int(page_arg)
         owner = request.get("owner", "admin")
-        sessions = sorted((s for s in self.bridge.registry.sessions.values() if s.owner == owner),
+        project = request.query.get("project")
+        sessions = sorted((s for s in self.bridge.registry.sessions.values()
+                           if s.owner == owner and (not project or s.task_group == project)),
                           key=lambda s: (-s.updated, -s.num))
         return web.json_response(await asyncio.to_thread(self._search, q, page, sessions))
 
@@ -368,9 +377,12 @@ class ThreadsMixin:
             from ..agent_models import refresh as refresh_agent_models
             await asyncio.to_thread(refresh_agent_models, s, turn)
             items, proc = _insert_live_replies(items, turn.timeline)
+            raw_th = getattr(turn, "partial_thought", "") or ""
+            th_wait = bool(raw_th) and translate.needs_translation(raw_th)
             live = {"request": turn.request, "minutes": int((time.time() - turn.started) // 60),
                     "elapsed": int(time.time() - turn.started), "idle": int(time.time() - (turn.last_at or turn.started)),
                     "total": len(turn.steps), "steps": turn.steps[-8:], "injected": turn.injected, "process": proc,
+                    "thought": "" if th_wait else raw_th, "thought_wait": th_wait,
                     "confirm": {"what": turn.confirm["what"], "cmd": turn.confirm["cmd"]} if turn.confirm else None,
                     "compact": b.runner.compacting(num) == "running",
                     "plan": turn.plan, "progress": work_progress(turn.plan, len(turn.steps)),
@@ -413,7 +425,7 @@ class ThreadsMixin:
         if eng.key == "gemini":
             selected = s.model or eng.models()[1]
         if not eng.pick_model and display_model(selected) in ("", "GPT"):
-            selected = dict(model_options())[eng.key]
+            selected = dict(model_options()).get(eng.key, selected or eng.label)
         for item in items:
             if item.get("model"):
                 item["model_label"] = display_model(item["model"])
@@ -421,24 +433,40 @@ class ThreadsMixin:
         relay_busy = bool(turn) or b.runner.busy(num)
         relaying = num in b.relays.writing
         recommendation = relay_hint(relaying)
+        ctx_warn, auto_compact_tokens = 70, 0
+        if eng.key == "gemini":
+            tok_limit = max(0, int(getattr(b.cfg, "gemini_auto_compact_tokens", 300_000) or 0))
+            pct_limit = max(0, int(getattr(b.cfg, "gemini_auto_compact_pct", 65) or 0))
+            auto_compact_tokens = tok_limit
+            win = (s.context_tokens / (s.context_pct / 100.0)) if (s.context_tokens and s.context_pct and s.context_pct > 0) else 1_048_576.0
+            cands = []
+            if tok_limit > 0:
+                cands.append(100.0 * tok_limit / win)
+            if pct_limit > 0:
+                cands.append(float(pct_limit))
+            if cands:
+                ctx_warn = max(1, round(min(cands) * 0.8))
         usage = {"model": display_model(selected) if selected else "默认模型", "effort": EFFORT_CN.get(eff, eff or "默认"),
                  "mkey": eng.key if eng.pick_model != "menu" else next((k for k in ("opus", "sonnet", "haiku", "fable") if k in pick.lower()), ""),
                  "ekey": eff or "", "has_quota": eng.has_quota,
+                 "emodel": (s.model or eng.models()[1]) if eng.name in (engines.CODEX.name, "gemini") else "",
                  "context": round(s.context_pct) if s.context_pct is not None else None,
+                 "context_warn": ctx_warn, "auto_compact_tokens": auto_compact_tokens,
                  "tokens": s.context_tokens, "relay": recommendation,
                  "compacting": b.runner.compacting(num), "busy": b.runner.busy(num)}
         queue = ["压缩上下文" if j.text == COMPACT else (t[:80] or "（图片）") for j in b.runner.queued(num) for t in (j.parts or [j.text])]
         limit = {"until": s.limit_until, "at": time.strftime("%H:%M", time.localtime(s.limit_until)), "auto": s.auto_resume} \
             if s.limit_until > time.time() and not turn else None
-        five = b.runner.limits.get("five_hour")
-        targets = b.relays.targets(s) if (s.claude_id or s.codex_id) and not s.relay_to and not relaying else []
+        five = None
+        can_relay_src = bool(s.claude_id or s.codex_id or s.acp_id)
+        targets = b.relays.targets(s) if can_relay_src and not s.relay_to and not relaying else []
         return web.json_response({"num": num, "name": chain[0].name, "cwd": display(Path(s.cwd)), "items": items,
                                   "live": live, "queue": queue, "awaiting": "" if turn else s.awaiting,
                                   "awaiting_kind": "" if turn else s.awaiting_kind, "decision": decision, "usage": usage,
                                   "suggested_reply": suggested_reply(last) if not relay_busy and not d and items
                                   and items[-1]["who"] == "claude" and not items[-1].get("historical") else "",
-                                  "limit": limit, "engine": s.engine, "ext": self._ext_data("thread_extra", s), "relay_to": s.relay_to or None,
-                                  "can_relay": bool(s.claude_id or s.codex_id) and not s.relay_to and not relay_busy and not relaying,
+                                  "limit": limit, "engine": s.engine, "readonly": s.engine == "claude", "ext": self._ext_data("thread_extra", s), "relay_to": s.relay_to or None,
+                                  "can_relay": can_relay_src and not s.relay_to and not relay_busy and not relaying,
                                   "relay_targets": targets,
                                   "five_hour": {"pct": round(five[0] * 100), "reset": five[1] or ""} if five else None})
 

@@ -88,6 +88,25 @@ def post_value_report(b: Bridge, last: dict, md: str) -> int | None:
     return s.num
 
 
+async def memory_evolve_loop(b: Bridge) -> None:
+    """每 12 小时检查一次个人记忆：累积足够新记忆且距上次整理满 24 小时后，提纯生成待确认建议并静默推送一次。"""
+    await asyncio.sleep(600)
+    while True:
+        try:
+            owners = await asyncio.to_thread(b.memory.enabled_owners)
+            for owner in owners:
+                added = await b.memory_turns.evolve(owner, force=False)
+                if added and b.web.enabled:
+                    await b.web.notify(
+                        owner,
+                        "远窗记忆有新建议",
+                        f"整理出 {added} 条偏好卡/素材库建议，可在「个人记忆」一眼确认。",
+                    )
+        except Exception:  # noqa: BLE001
+            log.warning("定期整理个人记忆建议失败", exc_info=True)
+        await asyncio.sleep(12 * 3600)
+
+
 async def attachment_loop(b: Bridge) -> None:
     """启动后清一次收发附件，此后每小时检查。"""
     from .cleanup import purge_attachments
@@ -134,7 +153,7 @@ async def monthly_checkup(b: Bridge) -> None:
     num = b.registry.reserve_num()
     inc = Incoming(sender_id=b.user_id, sender_nick="", conversation_type="1", kind="text", text=CHECKUP)
     await b.start_session(num, Path.home(), [], CHECKUP, inc, note="（每月清理体检，自动派的）", kind="simple",
-                          model='gpt', engine_model='gpt-6.1-sol', effort="low")
+                          model='gpt', engine_model='gpt-6.2-sol', effort="low")
     if s := b.registry.get(num):
         s.name, s.renamed = f"{time.strftime('%-m')} 月清理体检", True
         b.registry.save()

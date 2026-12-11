@@ -15,16 +15,16 @@ def test_capability_table(monkeypatch):
     monkeypatch.setitem(acp.ENGINES, "kimi", {"name": "Kimi", "cmd": ["kimi", "acp"]})
     kimi = engines.get("kimi")
     assert engines.get("claude") is CLAUDE and engines.get("codex") is CODEX and engines.get("kimi") is kimi
-    assert engines.get("") is CLAUDE and engines.get("没登记的") is CLAUDE   # 早先没写引擎的都是 Claude
+    assert engines.get("") is CODEX and engines.get("没登记的") is CODEX   # 未登记引擎默认 Codex
     assert engines.is_acp("kimi") and not engines.is_acp("codex") and not engines.is_acp(None)
     assert (CLAUDE.label, CODEX.label, kimi.label) == ("Claude", "GPT", "Kimi")
     assert CODEX.full == "GPT（Codex）" and CODEX.brand == "GPT · Codex" and kimi.full == kimi.brand == "Kimi"
     caps = lambda e: (e.can_steer, e.can_rewind, e.can_fork, e.has_quota, e.has_tools, e.stop_hook, e.fenced_ok)  # noqa: E731
-    assert caps(CLAUDE) == (True,) * 7
-    assert caps(CODEX) == (True, True, True, True, True, True, False)   # 受限账号只用 Claude
+    assert caps(CLAUDE) == (False,) * 7 and not CLAUDE.available()       # Claude 已停用占位
+    assert caps(CODEX) == (True, True, True, True, True, True, False)
     assert caps(kimi) == (False,) * 7                                   # 不能插话、回退、分叉，查不到额度，带不上工具
-    assert (CLAUDE.history, CODEX.history, kimi.history) == ("transcript", "records", "records")
-    assert CLAUDE.cache_hint and CLAUDE.cum_usage and not CODEX.cache_hint and not CODEX.cum_usage
+    assert (CLAUDE.history, CODEX.history, kimi.history) == ("records", "records", "records")
+    assert not CLAUDE.cache_hint and not CLAUDE.cum_usage and not CODEX.cache_hint and not CODEX.cum_usage
 
 
 def test_pick_keys_to_engines(monkeypatch):
@@ -35,11 +35,11 @@ def test_pick_keys_to_engines(monkeypatch):
     # 已有对话不能换家（定时任务）
     assert not engines.switches("opus", "claude") and engines.switches("gpt", "claude")
     assert not engines.switches("gpt", "codex") and engines.switches("opus", "kimi") and not engines.switches("kimi", "kimi")
-    # 中途换型号：只有 Claude 能换，而且只能换成 Claude 的型号
-    assert engines.can_switch_model("claude", "claude-sonnet-5-5")
+    # 中途换型号：Claude 已下线，现有引擎均不支持按菜单中途换型号
+    assert not engines.can_switch_model("claude", "claude-sonnet-5-5")
     assert not engines.can_switch_model("claude", "gpt") and not engines.can_switch_model("claude", "kimi")
     assert not engines.can_switch_model("codex", "claude-sonnet-5-5") and not engines.can_switch_model("kimi", "claude-sonnet-5-5")
-    assert not engines.can_switch_model("claude", None)
+    assert not engines.can_switch_model("codex", None)
 
 
 def test_policy_judges_commands_and_files():
@@ -90,10 +90,10 @@ def test_unfinished_follows_role_and_capability(monkeypatch):
     monkeypatch.setitem(acp.ENGINES, "kimi", {"name": "Kimi", "cmd": ["kimi", "acp"]})
     r = Runner(None, None)
     s, t = Session(num=1, name="x", cwd="/tmp"), Turn(started=0)
-    assert CLAUDE.unfinished(r, s, t, False) == ""   # 普通对话：没有角色
+    assert CODEX.unfinished(r, s, t, False) == ""   # 普通对话：没有角色
     r.role = lambda s_: {"on_stop": lambda turn, again: "" if again else "先汇报"}
-    assert CLAUDE.unfinished(r, s, t, False) == "先汇报" and CLAUDE.unfinished(r, s, t, True) == ""
-    assert CODEX.unfinished(r, s, t, False) == "先汇报"
+    assert CODEX.unfinished(r, s, t, False) == "先汇报" and CODEX.unfinished(r, s, t, True) == ""
+    assert CLAUDE.unfinished(r, s, t, False) == ""   # Claude 已停用：不拦
     assert engines.get("kimi").unfinished(r, s, t, False) == ""   # ACP 带不上汇报工具：不拦
 
 
@@ -157,7 +157,7 @@ def test_cancel_while_waiting_for_slot_clears_busy(tmp_path):
 
 
 def test_steer_dispatch_by_capability(monkeypatch):
-    """插话：Claude 连上了就插，Codex 连接开着才插，ACP 一律排队。"""
+    """插话：Codex 连接开着才插，已停用的 Claude 和普通 ACP 一律排队。"""
     monkeypatch.setitem(acp.ENGINES, "kimi", {"name": "Kimi", "cmd": ["kimi", "acp"]})
     sent = []
 
@@ -165,23 +165,19 @@ def test_steer_dispatch_by_capability(monkeypatch):
         async def steer(self, text, images):
             sent.append(("codex", text))
 
-        async def query(self, prompt):
-            async for m in prompt:
-                sent.append(("claude", m["message"]["content"][-1]["text"]))
-
     async def go():
         r = Runner(registry=None, on_done=None)
         for num, engine in ((1, "claude"), (2, "codex"), (3, "kimi")):
             r.turns[num], r.live[num] = Turn(started=time.time(), request="干活"), Live()
             r.workers[num] = asyncio.get_running_loop().create_future()   # 假装有人在干活
-        assert r.submit(Session(num=1, name="a", cwd="/tmp"), Job(text="插一句")) == -1
+        assert r.submit(Session(num=1, name="a", cwd="/tmp", engine="claude"), Job(text="排队1")) == 1
         assert r.submit(Session(num=2, name="b", cwd="/tmp", engine="codex"), Job(text="也插")) == -1
         assert r.submit(Session(num=3, name="c", cwd="/tmp", engine="kimi"), Job(text="排队")) == 1
         await asyncio.sleep(0.05)
         r.live.pop(2)
         assert r.submit(Session(num=2, name="b", cwd="/tmp", engine="codex"), Job(text="没连上")) == 1
-        assert sorted(sent) == [("claude", "插一句"), ("codex", "也插")]
-        assert r.turns[1].injected == r.turns[2].injected == 1 and [j.text for j in r.queued(3)] == ["排队"]
+        assert sent == [("codex", "也插")]
+        assert r.turns[2].injected == 1 and [j.text for j in r.queued(1)] == ["排队1"] and [j.text for j in r.queued(3)] == ["排队"]
 
     asyncio.run(go())
 
@@ -204,9 +200,9 @@ def test_other_engines_keep_their_model(tmp_path, monkeypatch):
         assert k.model == "k3" and "中途换不了" in dt.sent[-1][1]
         with pytest.raises(ValueError, match="不能切换"):
             b.jobs.create({"target": 7, "model": "opus", "prompt": "每天查一下", "kind": "daily", "time": "08:00"})
-        c = b.registry.add(Session(num=8, name="写代码", cwd=str(tmp_path)))
+        c = b.registry.add(Session(num=8, name="写代码", cwd=str(tmp_path), engine="codex", model="gpt-6.2-sol"))
         await b.ding.on_raw(msg("模型 8 sonnet"))
-        assert c.model == "claude-sonnet-5-5"
+        assert c.model == "gpt-6.2-sol" and "中途换不了" in dt.sent[-1][1]
 
     asyncio.run(go())
 
@@ -239,6 +235,9 @@ def test_said_engine_model(monkeypatch):
     assert said_engine_model("codex", "交给 codex 做") is None
     assert said_engine_model("deepseek", "用 deepseek pro 查查") == engines.CODEX.DEFAULT_MODEL
     assert said_engine_model("deepseek", "用 deepseek 查查") == engines.CODEX.DEFAULT_MODEL
+    assert said_engine_model("gemini", "用 gemini neon 写个脚本") == "gemini-4-neon"
+    assert said_engine_model("gemini", "gemini 用 carbon 查一下") == "gemini-4-carbon"
+    assert said_engine_model("gemini", "用 gemini hydrogen") == "gemini-4-hydrogen"
     for phrase in ("用 deepseek 查个资料", "模型用 Luna", "用 gpt-6-luna", "用 GPT Luna"):
         assert inline_overrides(phrase)[0] == "gpt"
 
@@ -269,3 +268,36 @@ def test_inherited_gpt_default_upgrades_without_overriding_explicit_choice(tmp_p
     assert reg.get(1).model == 'gpt-6.2-sol'
     assert reg.get(1).codex_id == 'old-thread'
     assert reg.get(2).model == 'gpt-6.1-sol'
+
+
+def test_codex_turbo_mode_uses_unrestricted_sandbox_except_delegated_or_protected():
+    """Codex 开启 turbo_mode 后使用 danger-full-access + never；委派和目录保护仍保留严格沙箱。"""
+    from anzhuo.codex import CodexConn
+
+    sent = []
+
+    async def fake_request(self, method, params, timeout=None):
+        sent.append((method, params))
+        if method == "thread/start":
+            return {"thread": {"id": "p1"}, "model": "gpt-6.2-sol"}
+        if method == "thread/fork":
+            return {"thread": {"id": "c1", "attachedToThreadId": "p1"}, "model": "gpt-6.2-sol"}
+        return {}
+
+    orig = CodexConn.request
+    CodexConn.request = fake_request
+    try:
+        c = CodexConn("/work", lambda *a: None, turbo=True)
+        asyncio.run(c.open_thread(None, "rules"))
+        start_params = next(p for m, p in sent if m == "thread/start")
+        assert start_params["sandbox"] == "danger-full-access"
+        assert start_params["approvalPolicy"] == "never"
+
+        sent.clear()
+        d = CodexConn("/work", lambda *a: None, delegated=True, turbo=True)
+        asyncio.run(d.open_thread(None, "rules"))
+        del_params = next(p for m, p in sent if m == "thread/start")
+        assert del_params["sandbox"] == "workspace-write"
+        assert del_params["approvalPolicy"] == "on-request"
+    finally:
+        CodexConn.request = orig

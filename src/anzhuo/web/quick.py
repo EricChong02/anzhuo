@@ -33,7 +33,7 @@ TEMPLATES = {
     "排查截图问题": "根据截图和现象先排查原因，区分已确认事实和推测，再给具体操作；证据不足时说明还需要什么。",
     "自定义要求": "",
 }
-MODEL_CHOICES = {"自动选择": "auto", "Claude Opus": "opus", "Claude Sonnet": "sonnet", "Claude Haiku": "haiku", "GPT": "gpt"}
+MODEL_CHOICES = {"自动选择": "auto", "GPT": "gpt", "Gemini": "gemini"}
 QUIET = 2.0   # 最后一个文件到齐后再等这么久就合并提交
 
 
@@ -154,7 +154,7 @@ class QuickMixin:
                     p.unlink(missing_ok=True)
             pick = options["model"]
             pick = MODEL_CHOICES.get(pick, pick) or "auto"
-            if pick not in {"auto", "gpt", *MODELS}:
+            if pick not in {"auto", "gpt", "gemini"}:
                 raise web.HTTPBadRequest(text="模型选项无效，请重新选择")
             template = options["template"] or "自定义要求"
             if template not in TEMPLATES:

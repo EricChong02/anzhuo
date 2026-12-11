@@ -67,6 +67,8 @@ def test_flow(tmp_path, monkeypatch):
         self.limits = {"five_hour": (0.3, "10月25日 17:10")}
 
     monkeypatch.setattr(Runner, "refresh_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
     dt = FakeDT()
 
     async def go():
@@ -133,6 +135,8 @@ def test_auto_route(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Runner, "_run", fake_run)
     monkeypatch.setattr(Runner, "refresh_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
     monkeypatch.setattr(router, "route", fake_route)
     dt = FakeDT()
 
@@ -212,6 +216,8 @@ def test_hide_and_delete(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Runner, "_run", fake_run)
     monkeypatch.setattr(Runner, "refresh_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
     monkeypatch.setattr(router, "route", fake_route)
     dt = FakeDT()
 
@@ -343,6 +349,8 @@ def test_reply_forward(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Runner, "_run", fake_run)
     monkeypatch.setattr(Runner, "refresh_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
     monkeypatch.setattr(router, "route", fake_route)
     dt = FakeDT()
 
@@ -499,9 +507,8 @@ def test_inject_while_running(tmp_path, monkeypatch):
     gate, got = asyncio.Event(), []
 
     class FakeClient:
-        async def query(self, prompt):
-            async for m in prompt:
-                got.append(m["message"]["content"][-1]["text"])
+        async def steer(self, text, images):
+            got.append(text)
             gate.set()
 
     async def fake_run(self, s, job, turn):
@@ -514,6 +521,8 @@ def test_inject_while_running(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Runner, "_run", fake_run)
     monkeypatch.setattr(Runner, "refresh_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
     dt = FakeDT()
 
     async def go():
@@ -653,22 +662,31 @@ def test_quiet_dingtalk(tmp_path, monkeypatch):
     assert any(t.startswith("做完了") for t in titles)              # 做完的报告照发
 
 
-def test_start_keeps_picked_model(tmp_path):
-    """网页上选的模型真的用上：选 Sonnet 就是 Sonnet，选 GPT 就是 Codex；没选按任务类型挑。（真 Bridge，不是假的）"""
+def test_start_keeps_picked_model(tmp_path, monkeypatch):
+    """网页上选的模型真的用上：选 Gemini 就是 Gemini，选 GPT 就是 Codex；没选按分工表挑。（真 Bridge，不是假的）"""
+    from anzhuo import acp
     from anzhuo.dingtalk import Incoming
+    from anzhuo.engines import CODEX
+    monkeypatch.setattr(type(CODEX), "available", lambda self: True)
+    monkeypatch.setattr(acp, "available", lambda name: name == "gemini")
+
+    async def no_usage(self, force=False):
+        pass
+    monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
     cfg = Config(client_id="x", allowed_user_ids=["me"], scratch_root=str(tmp_path / "s"), auto_route=False)
 
     async def go():
         b = Bridge(cfg, FakeDT(), data_dir=tmp_path / "data")
         b.runner.submit = lambda s, job: 0          # 不真跑
         inc = Incoming(sender_id="me", sender_nick="", conversation_type="1", kind="text", text="x")
-        await b.new_session([], "写首诗", inc, model="claude-sonnet-5-5", effort="high")
+        await b.new_session([], "写首诗", inc, model="gemini", effort="high")
         await b.new_session([], "聊聊天", inc, model="gpt")
         await b.new_session([], "随便问问", inc)
         ss = sorted(b.registry.sessions.values(), key=lambda s: s.num)
-        assert (ss[0].engine, ss[0].model, ss[0].effort) == ("claude", "claude-sonnet-5-5", "high")
+        assert (ss[0].engine, ss[0].model, ss[0].effort) == ("gemini", None, "high")
         assert (ss[1].engine, ss[1].model) == ("codex", None)
-        assert ss[2].engine == "claude" and ss[2].model
+        assert ss[2].engine == "gemini"
 
     asyncio.run(go())
 
@@ -688,6 +706,8 @@ def test_notify_routing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Runner, "_run", fake_run)
     monkeypatch.setattr(Runner, "refresh_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
     dt = FakeDT()
     pushes = []
 
@@ -780,6 +800,8 @@ def test_limit_auto_resume(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Runner, "_run", fake_run)
     monkeypatch.setattr(Runner, "refresh_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
     from anzhuo import app as appmod
     monkeypatch.setattr(appmod, "limit_reset", lambda text, now=None: time.time() - 59.9 if "limit" in text else None)
     dt = FakeDT()
@@ -793,7 +815,7 @@ def test_limit_auto_resume(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
-@__import__("pytest").mark.parametrize("engine", ["claude", "codex"])
+@__import__("pytest").mark.parametrize("engine", ["codex", "gemini"])
 def test_relay(tmp_path, monkeypatch, engine):
     """接力：长对话先写交接说明，写完开一个同文件夹、同模型的新对话；交接说明随你第一句话交给新对话。"""
     from anzhuo.relay import RELAY
@@ -806,7 +828,7 @@ def test_relay(tmp_path, monkeypatch, engine):
         if job.text == RELAY:
             turn.final_text = "## 目标\n做封面"
         else:
-            s.claude_id = "new"
+            s.codex_id = "new"
             turn.final_text = "好"
 
     async def no_usage(self, force=False):
@@ -815,11 +837,13 @@ def test_relay(tmp_path, monkeypatch, engine):
     monkeypatch.setattr(Runner, "_run", fake_run)
     monkeypatch.setattr(Runner, "refresh_usage", no_usage)
     monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)   # Codex 的额度要真开 app-server 去读，测试里不读
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
 
     async def go():
         b = Bridge(cfg, FakeDT(), data_dir=tmp_path / "data")
-        b.registry.add(Session(num=6, name="做课封面和目录", cwd=str(tmp_path), engine=engine, claude_id="sid" if engine == "claude" else None,
-                               codex_id="cid" if engine == "codex" else None, model="test-model",
+        b.registry.add(Session(num=6, name="做课封面和目录", cwd=str(tmp_path), engine=engine,
+                               codex_id="cid" if engine == "codex" else None,
+                               acp_id="aid" if engine == "gemini" else None, model="test-model",
                                effort="high", context_tokens=300_000))
         from anzhuo.sessions import Job
         from anzhuo.report import Turn
@@ -839,7 +863,7 @@ def test_relay(tmp_path, monkeypatch, engine):
         old = b.registry.get(6)
         new = b.registry.get(old.relay_to)
         assert new and new.relay_from == 6 and new.cwd == old.cwd and new.model == old.model and new.effort == "high"
-        assert new.relay_note == "## 目标\n做封面" and new.claude_id is None and new.codex_id is None and new.engine == engine
+        assert new.relay_note == "## 目标\n做封面" and new.claude_id is None and new.codex_id is None and not new.acp_id and new.engine == engine
         assert new.awaiting == "选哪一个" and new.awaiting_kind == "decide"
         assert "A. 红色" in new.unsent and "不宣告接手" in new.unsent
         assert "已经接力到" in await b.relays.start(6)
@@ -861,15 +885,17 @@ def test_relay_hint():
 
 
 def test_new_session_model_by_kind(tmp_path, monkeypatch):
-    """新开对话没指定模型：按分派员判断的档位照分工表挑；定方案用 design 档，判断不出来时代码仓按开发算。"""
-    from anzhuo import split
+    """新开对话没指定模型：按分派员判断的档位照分工表挑；判断不出来时代码仓按开发算。"""
+    from anzhuo import acp, split
     router = pytest.importorskip("anzhuo.router")
-    from anzhuo.engines import MODELS
     from anzhuo.dingtalk import Incoming
+    from anzhuo.engines import CODEX
+    monkeypatch.setattr(type(CODEX), "available", lambda self: True)
+    monkeypatch.setattr(acp, "available", lambda name: name == "gemini")
     (tmp_path / "proj" / ".git").mkdir(parents=True)
     (tmp_path / "notes").mkdir()
     cfg = Config(client_id="x", allowed_user_ids=["me"], scratch_root=str(tmp_path / "s"),
-                 split=split.normalize({"dev": {"use": "haiku"}}))
+                 split=split.normalize({"design": {"use": "gemini"}, "dev": {"use": "gpt"}, "simple": {"use": "gemini"}}))
     said = {}
 
     async def classify(text, timeout=15):
@@ -878,19 +904,23 @@ def test_new_session_model_by_kind(tmp_path, monkeypatch):
 
     async def fake_run(self, s, job, turn):
         turn.final_text = "好"
+
+    async def no_usage(self, force=False):
+        pass
     monkeypatch.setattr(Runner, "_run", fake_run)
+    monkeypatch.setattr(Runner, "refresh_gpt_usage", no_usage)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_usage)
     inc = lambda t: Incoming(sender_id="me", sender_nick="", conversation_type="1", kind="text", text=t, via="web")
 
     async def go():
         b = Bridge(cfg, FakeDT(), data_dir=tmp_path / "data")
-        assert b.runner.subagent_model == MODELS["sonnet"]   # 子代理默认 Sonnet
         said["设计一节课"] = "design"
         out = []
         for cwd, text in [(tmp_path / "notes", "设计一节课"), (tmp_path / "proj", "修个 bug"), (tmp_path / "notes", "查个资料"),
-                          (tmp_path / "notes", "设计一节课 用 sonnet")]:
+                          (tmp_path / "notes", "设计一节课 用 gpt")]:
             n = b.registry.reserve_num()
             await b.start_session(n, cwd, [], text, inc(text))
-            out.append(b.registry.get(n).model)
+            out.append(b.registry.get(n).engine)
         return out
 
-    assert asyncio.run(go()) == [MODELS["opus"], MODELS["haiku"], MODELS["sonnet"], MODELS["sonnet"]]
+    assert asyncio.run(go()) == ["gemini", "codex", "gemini", "codex"]

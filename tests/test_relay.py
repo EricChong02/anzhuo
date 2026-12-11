@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from anzhuo import acp
 from anzhuo import app as appmod
 from anzhuo import relay
 from anzhuo.app import Bridge
@@ -16,8 +17,9 @@ from test_bridge import FakeDT
 
 
 @pytest.fixture
-def codex_ok(monkeypatch):
+def engines_ok(monkeypatch):
     monkeypatch.setattr(type(CODEX), "available", lambda self: True)
+    monkeypatch.setattr(acp, "available", lambda name: name == "gemini")
 
 
 def _cfg(tmp_path, **kw):
@@ -43,8 +45,8 @@ def _fake_ai(monkeypatch, runs, relay_reply="## 目标\n做封面", relay_error=
 
 
 def _old(b, tmp_path, **kw):
-    kw = {"num": 6, "name": "做课封面", "cwd": str(tmp_path), "claude_id": "sid", "model": MODELS["opus"], "effort": "high",
-          "context_tokens": 300_000, **kw}
+    kw = {"num": 6, "name": "做课封面", "cwd": str(tmp_path), "engine": "codex", "codex_id": "sid", "model": "gpt-6.2-sol",
+          "effort": "high", "context_tokens": 300_000, **kw}
     return b.registry.add(Session(**kw))
 
 
@@ -68,54 +70,58 @@ def test_handoff_from_records():
     assert "M toc.html" in text and "做过的别重做" in text
 
 
-def test_targets(tmp_path, codex_ok):
+def test_targets(tmp_path, engines_ok):
     b = Bridge(_cfg(tmp_path), FakeDT(), data_dir=tmp_path / "data")
-    s = _old(b, tmp_path)
-    assert [t["to"] for t in b.relays.targets(s)] == ["sonnet", "gpt"]
-    s.limit_until = time.time() + 3600                                    # Claude 撞线：同一家换了也接不上
-    assert [t["to"] for t in b.relays.targets(s)] == ["gpt"]
-    b.quota_levels["gpt"] = "撞线"
-    assert b.relays.targets(s) == [] and "换不了" in b.relays.refuse(s, "gpt") and "同一家" in b.relays.refuse(s)
-    g = _old(b, tmp_path, num=7, engine="codex", claude_id=None, codex_id="x", model=None)
-    assert [t["to"] for t in b.relays.targets(g)] == ["opus", "sonnet"]
-    assert [t["to"] for t in b.relays.targets(_old(b, tmp_path, num=8, root=str(tmp_path)))] == ["sonnet"]   # 受限账号只用 Claude
+    g = _old(b, tmp_path)
+    assert [t["to"] for t in b.relays.targets(g)] == ["gemini"]
+    g.limit_until = time.time() + 3600                                    # GPT 撞线：同一家换了也接不上
+    assert [t["to"] for t in b.relays.targets(g)] == ["gemini"]
+    b.quota_levels["gemini"] = "撞线"
+    assert b.relays.targets(g) == [] and "换不了" in b.relays.refuse(g, "gemini") and "同一家" in b.relays.refuse(g)
+    b.quota_levels["gemini"] = "充足"
+    gem = _old(b, tmp_path, num=7, engine="gemini", codex_id=None, acp_id="x", model=None)
+    assert [t["to"] for t in b.relays.targets(gem)] == ["gpt"]
+    old_c = _old(b, tmp_path, num=8, engine="claude", codex_id=None, claude_id="old", model=MODELS["opus"])
+    assert [t["to"] for t in b.relays.targets(old_c)] == ["gpt", "gemini"]
+    assert "卸载" in b.relays.refuse(old_c)
+    assert b.relays.targets(_old(b, tmp_path, num=9, root=str(tmp_path))) == []
 
 
-def test_capped_relays_with_handoff_and_goes_on(tmp_path, monkeypatch, codex_ok):
-    """撞线了：不让原对话写（写不了），远窗拼材料，换 GPT 开新对话，马上替你说“继续”；原对话到点也不再自动接着做。"""
+def test_capped_relays_with_handoff_and_goes_on(tmp_path, monkeypatch, engines_ok):
+    """撞线了：不让原对话写（写不了），远窗拼材料，换 Gemini 开新对话，马上替你说“继续”。"""
     runs = []
     _fake_ai(monkeypatch, runs)
 
     async def go():
         b = Bridge(_cfg(tmp_path), FakeDT(), data_dir=tmp_path / "data")
         old = _old(b, tmp_path, limit_until=time.time() + 7200, relay_pending={})
-        msg = await b.relays.start(6, to="gpt", go=True)
+        msg = await b.relays.start(6, to="gemini", go=True)
         new = b.registry.get(old.relay_to)
-        assert "已接力到" in msg and new.engine == "codex" and new.model is None and new.effort is None
-        assert new.relay_from == 6 and "额度用完了" in new.unsent and "交接材料" in new.unsent and "Claude" not in new.unsent.split("。")[0][:5]
+        assert "已接力到" in msg and new.engine == "gemini" and new.model is None and new.effort is None
+        assert new.relay_from == 6 and "额度用完了" in new.unsent and "交接材料" in new.unsent
         await asyncio.sleep(0.2)
-        assert [r[3].endswith("用户这次说：\n\n继续") for r in runs] == [True] and runs[0][:2] == (new.num, "codex")
+        assert [r[3].endswith("用户这次说：\n\n继续") for r in runs] == [True] and runs[0][:2] == (new.num, "gemini")
         assert not any(r[3] == RELAY for r in runs)
     asyncio.run(go())
 
 
-def test_switch_model_writes_note(tmp_path, monkeypatch, codex_ok):
-    """没撞线换 Sonnet：照旧让原对话写交接说明，新对话换型号、深度保留（同一家）。"""
+def test_switch_engine_writes_note(tmp_path, monkeypatch, engines_ok):
+    """没撞线换 Gemini：照旧让原对话写交接说明，新对话换引擎、深度清空（两家深度不通用）。"""
     runs = []
     _fake_ai(monkeypatch, runs)
 
     async def go():
         b = Bridge(_cfg(tmp_path), FakeDT(), data_dir=tmp_path / "data")
         old = _old(b, tmp_path, context_tokens=1000)                    # 没有接力建议也能换（你点名换的）
-        assert "交接说明" in await b.relays.start(6, to="sonnet")
+        assert "交接说明" in await b.relays.start(6, to="gemini")
         await asyncio.sleep(0.2)
         new = b.registry.get(old.relay_to)
-        assert new.model == MODELS["sonnet"] and new.effort == "high" and new.relay_note == "## 目标\n做封面"
-        assert "用户要换 Sonnet" in new.unsent and len(runs) == 1      # 没让新对话自己开工
+        assert new.engine == "gemini" and new.effort is None and new.relay_note == "## 目标\n做封面"
+        assert "用户要换 Gemini" in new.unsent and len(runs) == 1      # 没让新对话自己开工
     asyncio.run(go())
 
 
-def test_note_hits_limit_falls_back_to_handoff(tmp_path, monkeypatch, codex_ok):
+def test_note_hits_limit_falls_back_to_handoff(tmp_path, monkeypatch, engines_ok):
     """写交接说明时撞了额度：改由远窗按记录拼，照样开新对话。"""
     runs = []
     _fake_ai(monkeypatch, runs, relay_reply="", relay_error="You've hit your session limit · resets 5:40pm")
@@ -127,12 +133,12 @@ def test_note_hits_limit_falls_back_to_handoff(tmp_path, monkeypatch, codex_ok):
         await b.relays.start(6)
         await asyncio.sleep(0.2)
         new = b.registry.get(old.relay_to)
-        assert new and new.model == MODELS["opus"] and "交接材料" in new.relay_note and "额度用完了" in new.unsent
+        assert new and new.model == "gpt-6.2-sol" and "交接材料" in new.relay_note and "额度用完了" in new.unsent
         assert 6 not in b.relays.writing
     asyncio.run(go())
 
 
-def test_claude_limit_only_schedules_resume(codex_ok, tmp_path, monkeypatch):
+def test_limit_only_schedules_resume(engines_ok, tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
 
     async def go():
@@ -146,7 +152,7 @@ def test_claude_limit_only_schedules_resume(codex_ok, tmp_path, monkeypatch):
         await b.quota.hit_limit(s, until)
         await asyncio.sleep(0)
         assert s.limit_until == until and s.auto_resume and not s.relay_to
-        assert b.quota_levels["claude"] == "撞线"
+        assert b.quota_levels["codex"] == "撞线"
         resume.assert_awaited_once_with(s.num, until)
         relay_start.assert_not_awaited()
     asyncio.run(go())

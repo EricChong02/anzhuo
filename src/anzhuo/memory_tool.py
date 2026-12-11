@@ -1,7 +1,7 @@
-"""Claude 和 Codex 共用的本人记忆只读工具。检索范围来自当前对话。"""
+"""本人记忆只读工具（供 Codex dynamicTools 使用）。检索范围来自当前对话。"""
 from __future__ import annotations
 
-from claude_agent_sdk import tool
+from .engines.base import tool
 
 NAME = 'recall_personal_memory'
 MCP_NAME = 'mcp__anzhuo__' + NAME

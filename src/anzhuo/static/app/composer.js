@@ -1,10 +1,19 @@
 // 文字草稿持久化；照片和 File 原件保留在本页内存，切换对话不会丢。
 const composerDrafts = new Map();
 let composerView = null;
+const composerLive = {num: null, running: false, stopping: false, readonly: false, guardUntil: 0};
+function setComposerLive(num, running, readonly = false) {
+  const changed = composerLive.num !== num || composerLive.running !== !!running || composerLive.readonly !== !!readonly;
+  if (composerLive.num !== num || !running) composerLive.stopping = false;
+  composerLive.num = num;
+  composerLive.running = !!running;
+  composerLive.readonly = !!readonly;
+  if (changed && num != null) refreshComposer(String(num));
+}
 function composerDraft(key) {
   if (!composerDrafts.has(key)) {
     let text = '';
-    if (key !== 'new') try { text = JSON.parse(localStorage.getItem('composerDrafts') || '{}')[key] || ''; } catch (_) {}
+    if (!key.startsWith('new')) try { text = JSON.parse(localStorage.getItem('composerDrafts') || '{}')[key] || ''; } catch (_) {}
     composerDrafts.set(key, {text, images: [], files: [], sending: false, reading: 0, error: '', progress: ''});
   }
   return composerDrafts.get(key);
@@ -13,7 +22,7 @@ function saveComposerText(key, text) {
   try {
     const saved = JSON.parse(localStorage.getItem('composerDrafts') || '{}');
     // 新对话不跨次保留：每次打开都是空输入框
-    if (text && key !== 'new') saved[key] = text; else delete saved[key];
+    if (text && !key.startsWith('new')) saved[key] = text; else delete saved[key];
     localStorage.setItem('composerDrafts', JSON.stringify(saved));
   } catch (_) {}
 }
@@ -24,18 +33,48 @@ function flushComposerText() { clearTimeout(draftTimer); if (draftWait) { const 
 addEventListener('pagehide', flushComposerText);
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushComposerText(); });
 function refreshComposer(key) { if (composerView?.key === key) composerView.paint(); }
+// 弱网/锁屏可能只丢了回执而不是消息。回来后查同一发送编号，不自动重发。
+function reconcileComposerSends() {
+  if (document.hidden) return;
+  for (const state of composerDrafts.values()) state.attempt?.check();
+}
+function reconcileDeliveredDraft(num, sayCount) {
+  const state = composerDrafts.get(String(num));
+  const attempt = state?.attempt;
+  if (!attempt || attempt.posting || !attempt.shown) return;
+  if (sayCount(attempt.shown) > (attempt.base || 0)) attempt.completeDelivered?.();
+}
+setInterval(reconcileComposerSends, 2000);
+addEventListener('online', reconcileComposerSends);
+addEventListener('pageshow', reconcileComposerSends);
+document.addEventListener('visibilitychange', reconcileComposerSends);
 
-function wireComposer(sendFn, onSent, onOpening) {
+function wireComposer(buildBody, onSent, onOpening, newKey = 'new') {
   const ta = $('#ta'), btn = $('#send'), thumbs = $('#thumbs'), warning = $('#warn');
-  const key = String(sel ?? 'new'), state = composerDraft(key), num0 = sel;
-  const active = () => ta.isConnected && $('#ta') === ta && String(sel ?? 'new') === key && $('#app').classList.contains('in');
+  const key = String(sel ?? newKey), state = composerDraft(key), num0 = sel;
+  const active = () => ta.isConnected && $('#ta') === ta && String(sel ?? newKey) === key && $('#app').classList.contains('in');
   let fitting = false, thumbSig = '';
   const paint = () => {
     if (!active()) return;
     if (ta.value !== state.text) ta.value = state.text;
     if (!fitting) { fitting = true; requestAnimationFrame(() => { fitting = false; if (!active()) return; ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, Math.max(96, (window.visualViewport ? visualViewport.height : innerHeight) * .3)) + 'px'; }); }
-    btn.disabled = state.sending || state.reading > 0 || (!state.text.trim() && !state.images.length && !state.files.length);
-    btn.innerHTML = state.sending ? '<i class="spin"></i>' : ICON.up;
+    const hasDraft = !!(state.attempt || state.text.trim() || state.images.length || state.files.length);
+    const sameLive = num0 != null && composerLive.num === num0;
+    const isReadonly = sameLive && composerLive.readonly;
+    const isStopping = sameLive && composerLive.stopping;
+    const isStopMode = sameLive && composerLive.running && !isReadonly && !hasDraft && !state.sending && state.reading === 0 && !isStopping;
+    btn.classList.toggle('is-stop', isStopMode || isStopping);
+    if (isReadonly) {
+      btn.disabled = true; btn.innerHTML = ICON.up; btn.title = '只读'; btn.setAttribute('aria-label', '只读');
+    } else if (state.sending || isStopping) {
+      btn.disabled = true; btn.innerHTML = '<i class="spin"></i>';
+      const tip = isStopping ? '停止中…' : '发送中…';
+      btn.title = tip; btn.setAttribute('aria-label', tip);
+    } else if (isStopMode) {
+      btn.disabled = false; btn.innerHTML = ICON.stop; btn.title = '停止'; btn.setAttribute('aria-label', '停止');
+    } else {
+      btn.disabled = state.reading > 0 || !hasDraft; btn.innerHTML = ICON.up; btn.title = '发送'; btn.setAttribute('aria-label', '发送');
+    }
     warning.hidden = !(state.error || state.progress);
     warning.textContent = state.error || state.progress;
     warning.classList.toggle('prog', !!state.progress && !state.error);
@@ -75,61 +114,155 @@ function wireComposer(sendFn, onSent, onOpening) {
   document.ondragleave = e => { if (hasFiles(e) && --depth <= 0) { depth = 0; box.classList.remove('drop'); } };
   document.ondrop = e => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; box.classList.remove('drop'); if (e.dataTransfer.files.length) add([...e.dataTransfer.files]); };
   const phone = coarsePhone();
-  ta.setAttribute('enterkeyhint', phone || document.documentElement.classList.contains('ipad') ? 'enter' : 'send');
+  ta.setAttribute('enterkeyhint', phone || document.documentElement.classList.contains('command-send') ? 'enter' : 'send');
+  const acceptGhost = () => {
+    const ghost = ta.dataset?.ghost || '';
+    if (!ghost || ta.value || state.images.length || state.files.length) return false;
+    ta.value = ghost;
+    sync();
+    ta.setSelectionRange?.(ta.value.length, ta.value.length);
+    return true;
+  };
   ta.onkeydown = e => {
-    if (e.key === 'ArrowUp' && !ta.value && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && lastYou[num0]) {   // 输入框空着按 ↑：调出上一句，改一下重发
+    const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && e.keyCode !== 229;
+    if (plain && (e.key === 'Tab' || e.key === 'ArrowRight' || e.key === 'Enter') && acceptGhost()) {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'ArrowUp' && !ta.value && plain && lastYou[num0]) {   // 输入框空着按 ↑：调出上一句，改一下重发
       e.preventDefault(); ta.value = lastYou[num0]; sync(); ta.setSelectionRange(ta.value.length, ta.value.length); return;
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229 && (!phone || e.metaKey || e.ctrlKey) && (!document.documentElement.classList.contains('command-send') || e.metaKey || e.ctrlKey)) { e.preventDefault(); go(); }
+    if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing || e.keyCode === 229) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (phone || document.documentElement.classList.contains('command-send')) { if (mod) { e.preventDefault(); go(); } return; }   // 手机、或选了“⌘Enter 发送”：Enter 换行
+    e.preventDefault();
+    if (!mod) { go(); return; }
+    // 默认：Enter 发送，⌘Enter 换行（浏览器不会自己插换行，手动插；execCommand 保留撤销记录）
+    if (!document.execCommand('insertText', false, '\n')) ta.setRangeText('\n', ta.selectionStart, ta.selectionEnd, 'end');
+    ta.dispatchEvent(new Event('input', {bubbles: true}));
   };
   async function go() {
+    if (state.sending || state.reading) return;
+    if (state.attempt) { await state.attempt.retry(); return; }
     const originalText = state.text, text = originalText.trim();
-    if ((!text && !state.images.length && !state.files.length) || state.sending || state.reading) return;
+    if (!text && !state.images.length && !state.files.length) return;
     const snapshot = {images: state.images.slice(), files: state.files.slice()};
-    state.sending = true; state.error = ''; state.progress = ''; paint();
+    const rid = crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(18)), n => n.toString(16).padStart(2, '0')).join('');
+    const body = {...buildBody(text, snapshot), request_id: rid};
+    const canRetry = sendReceiptsSupported;  // 网页先刷新、服务尚未更新时，旧服务没有去重回执，不能贸然重发
     const shown = text || (snapshot.files.length ? '[附件]' : '[图片]');
     const item = onSent ? onSent(shown, snapshot.images) : null;
-    if (onSent) { lastKey = ''; loadThread(); } else if (onOpening && active()) onOpening(shown, snapshot.images);
-    const undo = () => {
-      if (num0 && pending[num0]) pending[num0] = pending[num0].filter(p => p !== item);
-      if (onOpening && active()) onOpening(null);
-      lastKey = ''; loadThread();
+    const attempt = state.attempt = {
+      posting: false, checking: false,
+      shown, base: num0 != null && typeof lastSaid !== 'undefined' && lastSaid[num0] ? lastSaid[num0](shown) : 0,
     };
-    try {
-      const mb = n => (n / 1048576).toFixed(1);
-      const r = await sendFn(text, (a, b) => {
-        state.progress = a >= b ? '传完了，正在交给远窗…' : `正在上传 ${mb(a)} / ${mb(b)} MB · ${Math.floor(a / b * 100)}%`;
-        refreshComposer(key);
-        if (active()) { const op = document.querySelector('#opening .lsub'); if (op) op.textContent = a >= b ? '已送到' : state.progress; }
-      }, snapshot);
-      if (!r.ok) { undo(); state.error = r.error || '没发出去，再试一次'; }
-      else {
-        if (r.scheduled) { undo(); toast('定时任务已安排 · ' + scheduleDate(r.scheduled.next_at)); }
-        if (item) item.acked = true;
-        // 只清除这次发送的内容；发送中输入的新草稿、另一对话的内容都保留。
-        if (state.text === originalText) state.text = '';
-        state.images = state.images.filter(x => !snapshot.images.includes(x));
-        state.files = state.files.filter(x => !snapshot.files.includes(x));
-        draftWait = null; saveComposerText(key, state.text);
-        if (active()) ta.value = state.text;
-        if (r.num) {
-          if (key === 'new' && !state.text && !state.images.length && !state.files.length) composerDrafts.delete(key);
-          state.sending = false; state.progress = ''; refreshComposer(key);
-          await loadSessions();
-          if (active()) openSession(r.num); else toast('新对话已创建', '查看', () => openSession(r.num));
-          return;
-        }
+    const current = () => state.attempt === attempt;
+    const visible = () => composerView?.key === key && $('#app').classList.contains('in') && String(sel ?? newKey) === key;
+    const paintNow = () => refreshComposer(key);
+    const hideOpening = () => { if (visible() && onOpening) onOpening(null); };
+    const clearSentDraft = () => {
+      if (item) item.acked = true;
+      if (num0 != null) composerLive.guardUntil = Date.now() + 800;
+      // 只清除这次发送的内容；发送中输入的新草稿、另一对话的内容都保留。
+      if (state.text === originalText) state.text = '';
+      if (ta.dataset) delete ta.dataset.ghost;
+      if (!state.text) ta.placeholder = '说点什么…';
+      state.images = state.images.filter(x => !snapshot.images.includes(x));
+      state.files = state.files.filter(x => !snapshot.files.includes(x));
+      flushComposerText(); saveComposerText(key, state.text);
+    };
+    attempt.completeDelivered = () => {
+      if (!current()) return;
+      state.attempt = null; state.sending = false; state.progress = ''; state.error = '';
+      hideOpening(); clearSentDraft(); paintNow();
+    };
+    const finish = async r => {
+      if (!current()) return;
+      state.attempt = null; state.sending = false; state.progress = '';
+      hideOpening();
+      if (!r.ok || r.scheduled) {
+        if (num0 && pending[num0]) pending[num0] = pending[num0].filter(p => p !== item);
+        if (r.scheduled) toast('定时任务已安排 · ' + scheduleDate(r.scheduled.next_at));
       }
-    } catch (e) {
-      undo();
-      if (e.message !== 'login') state.error = e.message === 'big' ? '服务器拒绝了这次上传，请稍后再试' : e.message === 'offline' ? '连接中断，附件已保留，请重试' : e.message || '没发出去，再试一次';
-    } finally {
-      state.sending = false; state.progress = ''; refreshComposer(key);
+      state.error = r.ok ? '' : r.error || '没发出去，再试一次';
+      if (r.ok) clearSentDraft();
+      paintNow();
+      if (r.ok && r.num) {
+        if (key.startsWith('new') && !state.text && !state.images.length && !state.files.length) composerDrafts.delete(key);
+        await loadSessions();
+        if (visible()) openSession(r.num); else toast('新对话已创建', '查看', () => openSession(r.num));
+      }
       if (active() && !coarsePhone() && !document.documentElement.classList.contains('ipad')) ta.focus();
       lastKey = ''; loadThread(); loadSessions();
-    }
+    };
+    const explain = message => {
+      if (!current()) return;
+      state.sending = false; state.progress = ''; state.error = message;
+      hideOpening(); paintNow();
+    };
+    attempt.check = async () => {
+      if (!current() || attempt.checking) return;
+      attempt.checking = true;
+      try {
+        const r = await api('send?receipt=' + encodeURIComponent(rid), null, {cache: 'no-store', signal: AbortSignal.timeout(8000)});
+        if (!current()) return;
+        if (r.state === 'done' && typeof r.result?.ok === 'boolean') { await finish(r.result); return 'done'; }
+        if (!attempt.posting) {
+          if (r.state === 'processing') explain('远窗正在接收，确认后会自动恢复，无需重发');
+          else if (r.state === 'missing' && canRetry) explain('尚未查到接收记录，点击发送可安全重试原消息');
+          else explain('发送结果尚未确认，请先查看对话列表');
+        }
+        return r.state;
+      } catch (_) {
+        if (!attempt.posting) explain('连接中断，正在确认原消息是否已送达');
+      } finally { attempt.checking = false; }
+    };
+    const transmit = async () => {
+      if (!current() || attempt.posting) return;
+      attempt.posting = true;
+      state.sending = true; state.error = ''; state.progress = ''; paintNow();
+      if (onSent) { lastKey = ''; loadThread(); } else if (onOpening && visible()) onOpening(shown, snapshot.images);
+      try {
+        const mb = n => (n / 1048576).toFixed(1);
+        const r = await sendApi(body, (a, b) => {
+          if (!current()) return;
+          state.progress = a >= b ? '正在等待接收确认…' : `正在上传 ${mb(a)} / ${mb(b)} MB · ${Math.floor(a / b * 100)}%`;
+          paintNow();
+          if (visible()) { const op = document.querySelector('#opening .lsub'); if (op) op.textContent = state.progress; }
+        });
+        if (typeof r.ok === 'boolean') { await finish(r); return; }
+      } catch (e) {
+        if (!current()) return;
+        if (e.message === 'big' && !attempt.retried) {
+          await finish({ok: false, error: '这次上传超过服务器限制，请减少附件后再试'}); return;
+        }
+      } finally { attempt.posting = false; }
+      if (!current()) return;
+      explain('正在确认原消息是否已送达，请勿重复发送');
+      await attempt.check();
+    };
+    attempt.retry = async () => {
+      if (attempt.checking || attempt.posting) return;
+      // 即使第一次的上传还在服务器途中，两次提交也使用同一编号，后端只执行一次。
+      if (await attempt.check() === 'missing' && current() && canRetry) {
+        attempt.retried = true;
+        await transmit();
+      }
+    };
+    await transmit();
   }
-  btn.onclick = go; paint();
+  btn.onclick = async () => {
+    if (btn.classList.contains('is-stop')) {
+      if (num0 == null || composerLive.stopping || Date.now() < composerLive.guardUntil) return;
+      composerLive.stopping = true; paint();
+      const r = await api('stop/' + num0, {}).catch(() => null);
+      if (!r) { composerLive.stopping = false; paint(); toast('停止没送达，再试一次'); return; }
+      lastKey = ''; loadThread();
+      return;
+    }
+    return go();
+  };
+  paint();
   if (active() && !coarsePhone() && !document.documentElement.classList.contains('ipad')) ta.focus({preventScroll: true});
 }
 
@@ -146,7 +279,7 @@ function agoDays(t) {
 }
 // 菜单按可见区域定位，避开标题栏和键盘；固定定位避免被新对话的滚动容器裁切。
 function placeWhereMenu() {
-  const menu = document.querySelector('.wmenu'), button = $('#wp');
+  const menu = document.querySelector('.wmenu'), button = menu && $('#' + (menu.dataset.at || 'wp'));
   if (!menu || !button) return;
   const vv = window.visualViewport, main = $('#main').getBoundingClientRect();
   const head = document.querySelector('#main .head').getBoundingClientRect();
@@ -203,7 +336,7 @@ function browseSheet(start, done) {
 // 电脑端对话：你在电脑上（终端 / IDE / 桌面端）开的 Claude Code 对话，不分文件夹按时间列，点一下接进来接着聊；接过的回到原来那个
 // 只写文件夹名；Claude 桌面端自己的临时工作区（一长串编号）写成“Claude 桌面端”
 const deskDir = p => /[\\/]Claude[\\/]scratch-workspaces[\\/]/.test(p || '') ? 'Claude 桌面端' : (p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
-function deskSheet() {
+function deskSheet(project = '') {
   const el = sheet(`<div class="bhead"><b>电脑端对话</b><button class="bx" id="bx" aria-label="关闭">✕</button></div>
     <div class="blist" id="blist"><div class="bempty">读取中…</div></div>`);
   el.querySelector('.box').classList.add('browse');
@@ -220,7 +353,7 @@ function deskSheet() {
   };
   // 记录几分钟内还在被写：电脑上那个窗口可能还开着，两边接着用会各说各的，先问一句
   const take = async (x, force) => {
-    const r = await api('resume-cc', {path: x.cwd, session_id: x.sid, name: x.name, force}).catch(() => ({error: '没接上，再试一次'}));
+    const r = await api('resume-cc', {path: x.cwd, session_id: x.sid, name: x.name, force, project}).catch(() => ({error: '没接上，再试一次'}));
     if (r.warn) {
       $('#blist').innerHTML = `<div class="dwarn"><b>电脑上可能还开着</b><p>这段对话${r.ago < 60 ? '刚刚' : ` ${Math.floor(r.ago / 60)} 分钟前`}还在电脑上写过。两边同时用会各说各的，先把电脑上那个窗口关掉再接。</p>
         <div class="bbtns"><button class="pill" id="dno">返回</button><button class="pill on" id="dyes">已关掉，接上</button></div></div>`;

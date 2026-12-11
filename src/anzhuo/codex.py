@@ -101,6 +101,34 @@ def _link(src: Path, dst: Path) -> None:
         os.link(src, dst)
 
 
+def _sanitize_isolated_config(text: str) -> str:
+    """远窗独立 Codex 配置：保留办公插件和常用 MCP，去掉桌面端提醒脚本和桌面接管干扰。"""
+    if not any(tok in text for tok in ("notify", "computer-use")):
+        return text
+    try:
+        import tomlkit
+        doc = tomlkit.parse(text)
+    except Exception:  # noqa: BLE001 - 解析失败保留原样
+        return text
+    changed = False
+    if "notify" in doc:
+        del doc["notify"]
+        changed = True
+    plugins = doc.get("plugins")
+    if isinstance(plugins, dict):
+        cu = plugins.get("computer-use@openai-bundled")
+        if isinstance(cu, dict) and cu.get("enabled") is not False:
+            cu["enabled"] = False
+            changed = True
+    mcps = doc.get("mcp_servers")
+    if isinstance(mcps, dict):
+        cu_mcp = mcps.get("computer-use")
+        if isinstance(cu_mcp, dict) and cu_mcp.get("enabled") is not False:
+            cu_mcp["enabled"] = False
+            changed = True
+    return tomlkit.dumps(doc) if changed else text
+
+
 def ensure_isolated_home(home: Path | None = None, main: Path | None = None) -> Path:
     home, main = home or isolated_home(), main or main_home()
     home.mkdir(parents=True, exist_ok=True)
@@ -125,7 +153,7 @@ def ensure_isolated_home(home: Path | None = None, main: Path | None = None) -> 
             dst.rename(bak)
         _link(src, dst)
     try:
-        text = (main / "config.toml").read_text(encoding="utf-8")
+        text = _sanitize_isolated_config((main / "config.toml").read_text(encoding="utf-8"))
         target = home / "config.toml"
         if not target.exists() or target.read_text(encoding="utf-8") != text:
             target.write_text(text, encoding="utf-8")
@@ -139,6 +167,7 @@ def home_for(s) -> Path:
     return isolated_home() if not getattr(s, "codex_id", None) or getattr(s, "codex_isolated", False) else main_home()
 
 
+ALLOWED_MODELS = ("gpt-6.2-sol", "gpt-6.2-astra")
 MODELS_SEEN: dict[str, str] = {}   # Codex 能用的型号 → 显示名（启动时问一次 model/list；新的排前面）
 
 
@@ -149,9 +178,10 @@ async def probe_models() -> None:
         await c.start()
         r = await c.request("model/list", {}, timeout=30)
         items = r.get("data") if isinstance(r, dict) else r
+        by_id = {str(x["id"]): str(x.get("displayName") or x["id"]) for x in items or []
+                 if isinstance(x, dict) and x.get("id") in ALLOWED_MODELS and not x.get("hidden")}
         MODELS_SEEN.clear()
-        MODELS_SEEN.update({str(x["id"]): str(x.get("displayName") or x["id"]) for x in items or []
-                            if isinstance(x, dict) and x.get("id") and "luna" not in str(x["id"]).lower() and not x.get("hidden")})
+        MODELS_SEEN.update({mid: by_id[mid] for mid in ALLOWED_MODELS if mid in by_id})
     except Exception:  # noqa: BLE001 - 问不到就只用 Codex 自己配置的
         log.debug("读 Codex 型号失败", exc_info=True)
     finally:
@@ -178,6 +208,9 @@ def limits_from(r: dict) -> dict:
     out = {}
     for key, name in (("primary", "five_hour"), ("secondary", "seven_day")):
         w = r.get(key) or {}
+        mins = w.get("windowDurationMins")
+        if mins:   # 按窗口时长归类：只有周额度的账号，primary 其实是 7 天窗口
+            name = "five_hour" if mins <= 360 else "seven_day"
         if w.get("usedPercent") is not None:
             at = w.get("resetsAt")
             t = time.localtime(at) if at else None   # 不用 %-m：Windows 的 strftime 不认
@@ -188,11 +221,13 @@ def limits_from(r: dict) -> dict:
 class CodexConn:
     def __init__(self, cwd: str, on_event: Callable[[str, dict], Awaitable[None] | None],
                  on_request: Callable[[str, dict], Awaitable[dict]] | None = None, tools: list[dict] | None = None,
-                 *, delegated: bool = False, blocked_prefixes: tuple[str, ...] = (), home: Path | None = None):
+                 *, delegated: bool = False, blocked_prefixes: tuple[str, ...] = (), home: Path | None = None,
+                 turbo: bool = False):
         self.cwd = cwd
         self.home = home
         self.blocked_prefixes = blocked_prefixes
         self.delegated = delegated
+        self.turbo = turbo
         self.tools = tools or []   # 交给 Codex 的自定义工具（dynamicTools，实验接口）；调用时走 item/tool/call 反过来问
         self.on_event = on_event
         self.on_request = on_request  # Codex 反过来问（跑命令要不要批准之类）：返回要回给它的结果
@@ -311,7 +346,10 @@ class CodexConn:
 
     async def open_thread(self, thread_id: str | None, instructions: str, model: str | None = None) -> str:
         # untrusted：除了只读的命令，跑之前都来问一声 —— 远窗自动放行，只把危险的（删、推、改库……）交给你点头
-        common = {"cwd": self.cwd, "sandbox": "workspace-write", "approvalPolicy": "untrusted",
+        # turbo（且非委派/非目录隔离）：无限制模式（danger-full-access + never）
+        unrestricted = self.turbo and not self.delegated and not self.blocked_prefixes
+        common = {"cwd": self.cwd, "sandbox": "danger-full-access" if unrestricted else "workspace-write",
+                  "approvalPolicy": "never" if unrestricted else "untrusted",
                   "config": {"sandbox_workspace_write": {"network_access": True}}, **({"model": model} if model else {})}
         if self.delegated:
             common["approvalPolicy"] = "on-request"
@@ -380,8 +418,10 @@ class CodexConn:
             raise CodexError("Codex 未确认目录保护配置，已停止本轮")
 
     async def fork_thread(self, thread_id: str, last_turn_id: str) -> str:
+        unrestricted = self.turbo and not self.delegated and not self.blocked_prefixes
         params = {"threadId": thread_id, "lastTurnId": last_turn_id,
-            "cwd": self.cwd, "sandbox": "workspace-write", "approvalPolicy": "untrusted",
+            "cwd": self.cwd, "sandbox": "danger-full-access" if unrestricted else "workspace-write",
+            "approvalPolicy": "never" if unrestricted else "untrusted",
             "config": {"sandbox_workspace_write": {"network_access": True}}}
         self._protect_directories(params)
         self._configure_memory(params)

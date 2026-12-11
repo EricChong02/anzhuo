@@ -3,7 +3,9 @@
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LABEL=local.anzhuo
+OLD_LABEL=local.anzhuo
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+OLD_PLIST="$HOME/Library/LaunchAgents/$OLD_LABEL.plist"
 LOGDIR="$HOME/Library/Logs/anzhuo"
 mkdir -p "$LOGDIR" "$HOME/Library/LaunchAgents"
 cat > "$PLIST" <<PL
@@ -24,6 +26,8 @@ cat > "$PLIST" <<PL
   <key>StandardErrorPath</key><string>$LOGDIR/err.log</string>
 </dict></plist>
 PL
+launchctl bootout "gui/$(id -u)/$OLD_LABEL" 2>/dev/null && sleep 2 || true
+rm -f "$OLD_PLIST"
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null && sleep 3 || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 echo "远窗已启动并设为开机自启。日志：$LOGDIR"

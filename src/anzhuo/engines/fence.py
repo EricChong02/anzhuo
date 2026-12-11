@@ -2,7 +2,7 @@
 
 - 写：只有自己的文件夹（root）和自己的临时目录。
 - 读：再加上账号配置里的 read_dirs（比如课标目录，只读）和本机工具链（TOOL_DIRS，只读）。
-- 临时目录：每个账号单独一个（/private/tmp/remote-window/<账号>），不和 admin 共用 /tmp/claude-<uid>，
+- 临时目录：每个账号单独一个（/private/tmp/anzhuo/<账号>），不和 admin 共用 /tmp/claude-<uid>，
   那里有 admin 对话的截图和中间文件，受限账号读不到。
 """
 from __future__ import annotations
@@ -11,11 +11,11 @@ import os
 import re
 from pathlib import Path
 
-TMP_BASE = Path("/private/tmp/remote-window")
-# 本机工具链：node/npx、Python、pdftotext/ffmpeg、pandoc、做课用的 Python 库（remote-window-tools，scripts/setup_fenced_tools.sh 装）
+TMP_BASE = Path("/private/tmp/anzhuo")
+# 本机工具链：node/npx、Python、pdftotext/ffmpeg、pandoc、做课用的 Python 库（anzhuo-tools，scripts/setup_fenced_tools.sh 装）
 TOOL_DIRS = ("~/.local/bin", "~/.local/share/node", "~/.local/share/mamba/envs/media", "~/.local/share/uv/python",
-             "~/.local/opt", "~/.local/lib/node_modules", "~/.local/share/remote-window-tools")
-TOOLS_VENV = "~/.local/share/remote-window-tools/venv"
+             "~/.local/opt", "~/.local/lib/node_modules", "~/.local/share/anzhuo-tools")
+TOOLS_VENV = "~/.local/share/anzhuo-tools/venv"
 
 
 def _abs(p: str | Path) -> Path:

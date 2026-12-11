@@ -10,7 +10,7 @@
 .plate{background:var(--plate);-webkit-backdrop-filter:var(--frost);backdrop-filter:var(--frost);border-radius:20px;padding:16px 18px}
 .num{font-family:var(--fd);font-variant-numeric:tabular-nums}
 /* 额度：一块板一家，5 小时 / 本周两行 */
-.aq-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.aq-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
 .aq-grid>*{min-width:0} .aq-wide{grid-column:1/-1}
 .aq h3{margin:0 0 12px;font-size:var(--t3);font-weight:500}
 .aq-row+.aq-row{margin-top:14px}

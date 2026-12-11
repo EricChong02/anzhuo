@@ -34,53 +34,8 @@ def _user_text(content) -> str | None:
 
 
 def full_messages(session_id: str, cwd: str | None, times: dict | None = None):
-    """读整段对话记录，压缩过的也接上压缩前的部分。
-    SDK 的 get_session_messages 只从最近一次压缩往后读（压缩点之前的被摘要顶替），网页上就看不到早先的对话了；
-    这里顺着压缩点的 logicalParentUuid 把前面几段接回去，压缩摘要本身显示成一条“已压缩”提示。"""
-    from claude_agent_sdk._internal import sessions as sdk
-
-    content = sdk._read_session_file(session_id, cwd)
-    if not content:
-        return []
-    entries = sdk._parse_transcript_entries(content)
-    by_uuid = {e["uuid"]: e for e in entries}
-    chain = sdk._build_conversation_chain(entries)
-    seen = {e["uuid"] for e in chain}
-    while chain:
-        first = chain[0]
-        boundary = first if first.get("logicalParentUuid") else by_uuid.get(first.get("parentUuid") or "")
-        prev = by_uuid.get((boundary or {}).get("logicalParentUuid") or "")
-        if prev is None and boundary and boundary.get("logicalParentUuid"):
-            # 压缩点指向的“上一条”有时没写进记录文件（2026-11 起偶发）：改取文件里压缩点前面最近的一条正常消息
-            at = next((i for i, e in enumerate(entries) if e.get("uuid") == boundary["uuid"]), 0)
-            prev = next((e for e in reversed(entries[:at]) if e.get("type") in ("user", "assistant", "attachment")
-                         and not e.get("isSidechain") and e.get("uuid") not in seen), None)
-        if not prev or prev["uuid"] in seen:
-            break
-        part, cur = [], prev
-        while cur is not None and cur["uuid"] not in seen:
-            seen.add(cur["uuid"])
-            part.append(cur)
-            cur = by_uuid.get(cur.get("parentUuid") or "")
-        chain = part[::-1] + chain
-    if times is not None:   # 每条的时间（uuid → 秒），网页按时间把每轮记录对到回复上
-        from datetime import datetime
-        for e in chain:
-            try:
-                times[e["uuid"]] = datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
-            except (KeyError, ValueError, AttributeError):
-                pass
-    out = []
-    for e in chain:
-        att = e.get("attachment") if e.get("type") == "attachment" else None
-        if isinstance(att, dict) and att.get("type") == "queued_command" and att.get("prompt"):
-            # 干活中途插的话：记录里存成“附件”，不是普通的一条，照样当你说的话显示
-            prompt = att["prompt"]
-            out.append(sdk.SessionMessage(type="user", uuid=e.get("uuid", ""), session_id=e.get("sessionId", ""),
-                                          message={"role": "user", "content": prompt}, parent_tool_use_id=None))
-        elif sdk._is_visible_message(e):
-            out.append(sdk._to_session_message(e))
-    return out
+    """本机已卸载 Claude 与 claude-agent-sdk，不再读取 ~/.claude/projects；历史对话统一从 turns/*.json 读取。"""
+    return []
 
 
 def _remote_image_expired(content: list, sent_at: float) -> bool:
@@ -256,12 +211,5 @@ _PATHS: dict[str, Path] = {}
 
 
 def transcript_path(session_id: str) -> Path | None:
-    """Claude 对话记录文件在哪（搜索时按它的修改时间判断要不要重读）。"""
-    p = _PATHS.get(session_id)
-    if p and p.exists():
-        return p
-    hits = list((Path.home() / ".claude" / "projects").glob(f"*/{session_id}.jsonl"))
-    if hits:
-        _PATHS[session_id] = hits[0]
-        return hits[0]
+    """本机已卸载 Claude，不再扫描 ~/.claude/projects。"""
     return None

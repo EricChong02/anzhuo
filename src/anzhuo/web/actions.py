@@ -1,9 +1,11 @@
 """对一个对话发话和操作：发送（带图、带文件）、改型号深度、“我在看”、撤回排队、确认、压缩、接力、停下。"""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
+import re
 import secrets
 import time
 from pathlib import Path
@@ -15,6 +17,7 @@ from ..engines import EFFORTS, MODELS
 from ..commands import Cmd
 from ..dingtalk import Incoming
 from ..folders import display
+from .common import engine_model_choices
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +98,75 @@ class ActionsMixin:
         if not self._same_origin(request):
             raise web.HTTPForbidden()
         data, streamed_files = await self._read_send(request)
+        rid = data.get("request_id")
+        if not rid:
+            return await self._dispatch_send(request, data, streamed_files)
+        if not isinstance(rid, str) or not re.fullmatch(r"[0-9a-f-]{36}", rid):
+            for path in streamed_files:
+                Path(path).unlink(missing_ok=True)
+            raise web.HTTPBadRequest(text="发送编号不正确")
+        acct = request.get("acct", "")
+        key = (acct, rid)
+        receipts = self.store["send_receipts"].setdefault(acct, {})
+        # 只保留回执元数据，不存消息原文。重启前未确认的请求不自动重放。
+        now = time.time()
+        for old, receipt in list(receipts.items()):
+            if now - receipt["at"] > 7 * 86400 and (acct, old) not in self._send_tasks:
+                del receipts[old]
+        if rid in receipts:
+            for path in streamed_files:
+                Path(path).unlink(missing_ok=True)
+            if task := self._send_tasks.get(key):
+                result, status = await asyncio.shield(task)
+                return web.json_response(result, status=status)
+            receipt = receipts[rid]
+            if receipt.get("result") is not None:
+                return web.json_response(receipt["result"], status=receipt["status"])
+            return web.json_response({"uncertain": True}, status=409)
+        receipts[rid] = {"at": now}
+        self._save()
+
+        async def dispatch():
+            try:
+                response = await self._dispatch_send(request, data, streamed_files)
+                result = json.loads(response.text)
+                status = response.status
+            except web.HTTPException as exc:
+                if not 400 <= exc.status < 500:
+                    raise
+                result, status = {"ok": False, "error": "服务器拒绝了这次发送"}, exc.status
+            # 定时任务的完整回执含任务原文；只保存界面需要的时间。
+            if result.get("scheduled"):
+                result = {**result, "scheduled": {"next_at": result["scheduled"]["next_at"]}}
+            stored = result if result.get("ok") else {"ok": False, "error": "服务器未接受这次发送，请检查内容后重试"}
+            receipts[rid] = {"at": time.time(), "result": stored, "status": status}
+            self._save()
+            return result, status
+
+        task = self._send_tasks[key] = asyncio.create_task(dispatch())
+        def done(t):
+            self._send_tasks.pop(key, None)
+            if not t.cancelled() and t.exception():
+                log.error("网页发送未取得确认回执（%s）", type(t.exception()).__name__)
+        task.add_done_callback(done)
+        result, status = await asyncio.shield(task)
+        return web.json_response(result, status=status)
+
+    async def _api_send_status(self, request: web.Request) -> web.Response:
+        rid = request.query.get("receipt", "")
+        acct = request.get("acct", "")
+        receipt = self.store["send_receipts"].get(acct, {}).get(rid)
+        if (acct, rid) in self._send_tasks:
+            result = {"state": "processing"}
+        elif receipt is None:
+            result = {"state": "missing"}
+        elif "result" in receipt:
+            result = {"state": "done", "result": receipt["result"]}
+        else:
+            result = {"state": "unknown"}
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+
+    async def _dispatch_send(self, request: web.Request, data: dict, streamed_files: list[str]) -> web.Response:
         text = str(data.get("text") or "").strip()
         acct = request.get("acct", "")
         if self.role(acct) != "admin":
@@ -103,6 +175,13 @@ class ActionsMixin:
             target = self.bridge.registry.get(int(data["num"]))
             if target and target.owner != request.get("owner", "admin"):
                 raise web.HTTPNotFound()
+            if target and self._relay_latest(target).engine == "claude":
+                return web.json_response({"ok": False, "error": "该历史 Claude 对话为只读状态（本机已卸载 Claude），请新开 GPT / Gemini 对话，或点右上角接力到 GPT / Gemini。"}, status=400)
+        from ..task_groups import selected_project
+        try:
+            project = selected_project(getattr(self.bridge, "cfg", None), data.get("project")) if not data.get("num") else ""
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
         from ..schedules import parse_request
         try:
             plan = parse_request(text)
@@ -111,9 +190,11 @@ class ActionsMixin:
                     raise ValueError("定时任务请先用文字创建；需要的文件放在工作目录中")
                 from ..intent import inline_overrides
                 m, e = inline_overrides(text)
-                model = "gpt" if m == "gpt" else next((k for k, v in MODELS.items() if v == m), "auto")
+                model = m if engines.engine_of(m) else "auto"
                 plan.update(target=data.get("num"), model=data.get("model") or model, effort=data.get("effort") or e or "medium",
                             folder=data.get("folder") if data.get("folder") in self.bridge.cfg.folders else "")
+                if project:
+                    plan["project"] = project
                 async with self.bridge.schedules.lock:
                     task = self.bridge.jobs.create(plan)
                 return web.json_response({"ok": True, "scheduled": task})
@@ -127,7 +208,7 @@ class ActionsMixin:
             return web.json_response({"ok": False, "error": "没写内容"}, status=400)
         b = self.bridge
         inc = Incoming(sender_id=b.user_id, sender_nick="", conversation_type="1", kind="text", text=text,
-                       local_images=images, via="web")
+                       local_images=images, via="web", task_project=project)
         b.record("你（网页）", text, images=len(images), num=data.get("num"))
         num = data.get("num")
         if num:
@@ -161,9 +242,10 @@ class ActionsMixin:
                 return web.json_response({"ok": False, "error": f"“{folder}”找到好几个：" + "；".join(display(c) for c in cands[:4]) + "。请写完整路径。"})
             folder = str(cands[0])
         model, effort = self._model_effort(data)
-        before = b.registry.next_num
-        await b.new_session([folder] if folder else [], text, inc, note="（网页里新开）", kind=kind, model=model, effort=effort)
-        return web.json_response({"ok": True, "num": before if b.registry.get(before) else None})
+        em = str(data.get("engine_model") or "")
+        extra = {"engine_model": em} if model in ("gpt", "gemini") and em in engine_model_choices(model, include_fallback=True) else {}
+        await b.new_session([folder] if folder else [], text, inc, note="（网页里新开）", kind=kind, model=model, effort=effort, **extra)
+        return web.json_response({"ok": True, "num": inc.opened_num})
 
     async def _ext_prepare(self, data: dict, text: str) -> dict | None:
         for e in self.exts:
@@ -175,50 +257,8 @@ class ActionsMixin:
         return None
 
     async def _send_fenced(self, request: web.Request, acct: str, data: dict, text: str, streamed: list[str]) -> web.Response:
-        """受限账号说话：只能在自己的对话里接着说，或在自己的文件夹里新开；不分派、不排定时、不用 GPT。"""
-        b = self.bridge
-        self._check_account_model(acct, data)
-        if why := self.over_quota(acct):
-            return web.json_response({"ok": False, "error": why}, status=429)
-        account = self.accounts.get(acct, {})
-        owner = self.owner_key(acct)
-        root = Path(self.root_of(acct)).expanduser()
-        num = data.get("num")
-        if num:
-            session = b.registry.mine(int(num), owner)
-            if not session:
-                raise web.HTTPNotFound()
-            if account.get("course") and (
-                    not session.root or Path(session.root).expanduser().resolve() != root.resolve()):
-                return web.json_response({"ok": False, "error": "课程目录已迁移，请返回试课后重新提交反馈"}, status=409)
-        inbox = self._inbox(request)
-        images = await self._save_images(data, inbox)
-        uploaded = streamed + await self._save_files(data, inbox)
-        if uploaded:
-            text = (text + "\n\n" if text else "") + "\n".join(f"（附件已存到：{p}）" for p in uploaded)
-        if not text and not images:
-            return web.json_response({"ok": False, "error": "没写内容"}, status=400)
-        inc = Incoming(sender_id=b.user_id, sender_nick="", conversation_type="1", kind="text", text=text,
-                       local_images=images, via="web")
-        if data.get("feedback_model"):
-            pick = str(data["feedback_model"])
-            if pick not in ("opus", "sonnet", "fable"):
-                raise web.HTTPBadRequest()
-            self._check_account_model(acct, {"model": pick})
-            inc.model_override = MODELS[pick]
-        if num:
-            busy = int(num) in b.runner.turns
-            await b.message(Cmd("message", num=int(num), text=text), inc, routed=True)
-            return web.json_response({"ok": True, "injected": busy})
-        root.mkdir(parents=True, exist_ok=True)
-        model, effort = self._model_effort({**data,
-            "model": data.get("model") or account.get("default_model", ""),
-            "effort": data.get("effort") or account.get("default_effort", "")})
-        before = b.registry.reserve_num()
-        b.record(f"你（网页 · {acct}）", text, images=len(images), num=before)
-        await b.start_session(before, root, [], text, inc, kind="simple", model=None if engines.engine_of(model) else model, effort=effort,
-                       owner=owner, root=str(root))
-        return web.json_response({"ok": True, "num": before})
+        """受限账号暂不可用：本机已卸载 Claude，其他引擎暂未启用受限沙箱。"""
+        return web.json_response({"ok": False, "error": "本机已卸载 Claude，受限账号暂不可用"}, status=403)
 
     def _check_account_model(self, acct, data):
         allowed = self.accounts.get(acct, {}).get("allowed_models")
@@ -245,6 +285,9 @@ class ActionsMixin:
         if not engines.can_switch_model(s.engine, model):
             model = None   # 一个对话从头到尾用同一家：中途不在 Claude 和 GPT 之间换
         s.model = model or s.model
+        em = str(data.get("engine_model") or "")
+        if s.engine in (engines.CODEX.name, "gemini") and em in engine_model_choices(s.engine, include_fallback=True):
+            s.model = em   # 同引擎在型号之间换（如 Sol / Astra 或 Hydrogen / Neon / Carbon），下一轮起生效
         s.effort = effort or s.effort
         self.bridge.registry.save()
         self._threads.pop(s.num, None)

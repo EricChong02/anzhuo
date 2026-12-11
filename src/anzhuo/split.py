@@ -17,10 +17,10 @@ HELP = {"design": "前端代码、页面、交互、视觉设计、排版和审�
         "dev": "后端、脚本、算法等不涉及界面设计的开发",
         "simple": "查资料、整理文件、问答、小改动"}
 FIELDS = ("use", "model", "effort", "backup")
-DEFAULT = {"design": {"use": "opus"}, "work": {"use": "gpt"},
-           "dev": {"use": "sonnet"}, "simple": {"use": "sonnet"}}
+DEFAULT = {"design": {"use": "gemini", "backup": "gpt"}, "work": {"use": "gemini", "backup": "gpt"},
+           "dev": {"use": "gemini", "backup": "gpt"}, "simple": {"use": "gemini", "backup": "gpt"}}
 LEGACY = {"design": "design_model", "dev": "dev_model", "simple": "simple_model"}   # 老写法的键
-FALLBACK = "sonnet"
+FALLBACK = "gpt"
 WEIGHT = {"haiku": 0, "sonnet": 1, "opus": 2, "fable": 3}   # Claude 各型号多耗额度（额度紧时同家换更省的）
 
 
@@ -40,20 +40,26 @@ def normalize(raw: dict | None, legacy: dict | None = None) -> dict[str, dict]:
             old = LEGACY.get(kind)
             r = {"use": legacy[old]} if old and legacy.get(old) else DEFAULT[kind]
         out[kind] = row(**{k: str(r.get(k) or "").strip() for k in FIELDS})
+        if out[kind]["use"] in MODELS or out[kind]["use"] == "claude":
+            out[kind].update(use=DEFAULT[kind]["use"], model="")
         if out[kind]["use"] == "deepseek" or "luna" in out[kind]["use"].lower():
             out[kind].update(use="gpt", model="")
-        if "luna" in out[kind]["model"].lower():
+        if "luna" in out[kind]["model"].lower() or out[kind]["model"].lower().startswith("claude-"):
             out[kind]["model"] = ""
-        if out[kind]["backup"] == "deepseek" or "luna" in out[kind]["backup"].lower():
+        if out[kind]["backup"] in MODELS or out[kind]["backup"] in ("claude", "deepseek") or "luna" in out[kind]["backup"].lower():
+            out[kind]["backup"] = ""
+        if out[kind]["backup"] == out[kind]["use"]:
             out[kind]["backup"] = ""
         out[kind]["use"] = out[kind]["use"] or DEFAULT[kind]["use"]
     return out
 
 
 def picks() -> list[tuple[str, str]]:
-    """首选、备选能填的值：Claude 的型号，再加上别家引擎的键。没装、没密钥的也列（先配好再装也行），标上“用不了”。"""
-    return [(k, f"Claude {k.capitalize()}") for k in MODELS] + [
-        (e.key, e.full if e.available() else f"{e.full}（这台电脑用不了）") for e in engines.known() if e is not engines.LUNA and e.pick_model != "menu"]
+    """首选、备选能填的值：各可用引擎的键（Claude 已下线，不再列出）。"""
+    return [
+        (e.key, e.full if e.available() else f"{e.full}（这台电脑用不了）")
+        for e in engines.known() if e is not engines.LUNA and e.pick_model != "menu"
+    ]
 
 
 def engine_models() -> dict[str, list[str]]:
@@ -110,15 +116,15 @@ def usable(pick: str, paths: list, fenced: bool = False, cfg=None) -> str:
     """这个首选 / 备选现在能不能用；不能用返回原因。"""
     if not pick:
         return "没填"
-    if pick in MODELS:
-        return ""
+    if pick in MODELS or pick == "claude":
+        return "本机已卸载 Claude"
     e = engines.by_key(pick)
     if not e:
         return "不认得"
     if not e.available():
         return f"{e.label} 没装或没密钥"
     if fenced and not e.fenced_ok:
-        return "受限账号只用 Claude"
+        return "受限账号暂不可用"
     if cfg is not None and (hit := e.refuses(cfg, paths)):
         return f"文件夹在“{hit}”里，不发给 {e.label}"
     return ""
@@ -156,7 +162,7 @@ def choose(cfg, kind: str | None, paths: list[Path | str] = (), fenced: bool = F
     levels = levels or {}
     # 明确点名的引擎优先，不因额度改成别家。
     if engine == engines.CLAUDE.key:
-        return Choice(next((x for x in (r["use"], r["backup"]) if x in MODELS), FALLBACK), "", r["effort"])
+        return Choice(FALLBACK, "", r["effort"], note="Claude 已卸载，自动改用 GPT")
     if engine:
         if engine in ("deepseek", engines.LUNA.key):
             engine = "gpt"

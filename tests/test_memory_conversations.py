@@ -7,10 +7,9 @@ import pytest
 from anzhuo.app import Bridge
 from anzhuo.config import Config
 from anzhuo.dingtalk import Incoming, NoDingTalk
-from anzhuo.engines import CLAUDE
+from anzhuo.engines import CODEX
 from anzhuo.memory_turns import PREFIX
 from anzhuo.sessions import Job, Runner, Session
-from anzhuo.thread import _user_text
 
 
 def setup_bridge(path):
@@ -20,7 +19,7 @@ def setup_bridge(path):
     return bridge
 
 
-def session(bridge, num, *, owner="admin", engine="claude", name="普通聊天"):
+def session(bridge, num, *, owner="admin", engine="codex", name="普通聊天"):
     return bridge.registry.add(Session(num=num, name=name, cwd=str(bridge.data_dir.parent / "chat"),
                                        owner=owner, engine=engine, titled=True))
 
@@ -37,6 +36,7 @@ def test_two_fresh_conversations_and_inert_history(tmp_path, monkeypatch):
         pass
     monkeypatch.setattr(Runner, "refresh_usage", no_quota)
     monkeypatch.setattr(Runner, "refresh_gpt_usage", no_quota)
+    monkeypatch.setattr(Runner, "refresh_gemini_usage", no_quota)
 
     async def go():
         b = setup_bridge(tmp_path)
@@ -48,17 +48,13 @@ def test_two_fresh_conversations_and_inert_history(tmp_path, monkeypatch):
             (3, "我喜欢什么样的回答？", "someone", "web"),
             (4, "我叫虚构访客。", "admin", "auto"),
         ]:
-            s = session(b, num, owner=owner, engine="codex" if num == 2 else "claude")
+            s = session(b, num, owner=owner, engine="codex" if num == 2 else "gemini")
             await b.submit(s, text, incoming(text, via))
             await b.runner.workers[num]
         assert "简短" in wire[1][2] and "简短" not in wire[1][1]
         assert wire[1][3] == [wire[1][1]]
         assert not any("虚构访客" in x["text"] for x in b.memory.list_items("admin"))
         assert PREFIX not in wire[2][2] and not wire[3][3]
-        job = Job(text="我的问题", memory_reference=PREFIX + "历史资料")
-        prompt = await anext(CLAUDE.prompt(job))
-        blocks = prompt["message"]["content"]
-        assert len(blocks) == 2 and _user_text(blocks) == "我的问题"
     asyncio.run(go())
 
 
@@ -137,3 +133,28 @@ def test_native_memory_managed_only_for_enrolled_users(tmp_path):
     client._configure_memory(config)
     assert config["config"]["features"] == {"other": True, "memories": False}
     assert config["config"]["memories"] == {"use_memories": False, "generate_memories": False}
+
+
+@pytest.mark.parametrize("picture_first", [True, False])
+def test_web_picture_and_text_can_steer_same_turn(tmp_path, monkeypatch, picture_first):
+    from anzhuo.report import Turn
+
+    async def go():
+        bridge = setup_bridge(tmp_path)
+        s = session(bridge, 1)
+        runner = bridge.runner
+        turn = Turn(started=1, via="web", memory_inputs=[] if picture_first else ["先说一句"])
+        runner.turns[s.num] = turn
+        delivered = []
+
+        async def receive(runner, session, turn, job):
+            delivered.append(job)
+
+        monkeypatch.setattr(CODEX, "steer", receive)
+        job = Job("补充", via="web", personal=picture_first,
+                  images=[] if picture_first else [tmp_path / "picture.png"])
+        assert runner.submit(s, job) == -1
+        await asyncio.gather(*runner.tasks)
+        assert delivered == [job]
+
+    asyncio.run(go())

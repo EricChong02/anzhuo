@@ -32,7 +32,7 @@ def set_timezone(name: str) -> None:
 
 
 ACTIVE = {'dispatching', 'submitted', 'running'}
-MODELS = {'auto', 'opus', 'sonnet', 'haiku', 'fable', 'gpt'}
+MODELS = {'auto', 'opus', 'sonnet', 'haiku', 'fable', 'gpt', 'gemini'}
 
 def next_slot(task: dict, now: float) -> float | None:
     if task['kind'] == 'once': return None
@@ -104,6 +104,8 @@ class Schedules:
         task = dict(old or {}, id=key or uuid.uuid4().hex, title=str(data.get('title') or prompt[:24]).strip()[:80],
                     prompt=prompt, kind=kind, model=model, effort=effort, target=target,
                     folder=str(data.get('folder') or ''), enabled=True, state='idle', error='', timezone=str(TZ))
+        if "project" in data:
+            task["project"] = str(data["project"])
         if kind == 'once':
             try:
                 d = datetime.fromisoformat(str(data.get('run_at') or ''))

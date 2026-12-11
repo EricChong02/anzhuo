@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from anzhuo import memory_tool
-from anzhuo.engines import claude, codex
+from anzhuo.engines import codex
 from anzhuo.report import Turn
 from anzhuo.sessions import Job, Registry, Runner, Session
 
@@ -43,36 +43,6 @@ def test_query_bound_to_current_owner_and_session(tmp_path):
 def test_non_human_or_disabled_job_has_no_tool(tmp_path, override):
     s = Session(1, '', str(tmp_path))
     assert not memory_tool.recall_tool(SimpleNamespace(recall_memory=AsyncMock()), s, Turn(started=1), human_job(**override))
-
-
-@pytest.mark.parametrize('disabled', [False, True])
-def test_claude_registers_read_only_tool_and_denies_child_calls(tmp_path, monkeypatch, disabled):
-    runner = Runner(Registry(tmp_path/'sessions.json'), None)
-    runner.recall_memory = AsyncMock(return_value='合成记忆')
-    s = Session(2, '', str(tmp_path), owner='member', root=str(tmp_path/'member'))
-    opts = []
-    class Client:
-        def __init__(self, options): opts.append(options)
-        async def __aenter__(self): return self
-        async def __aexit__(self, *exc): pass
-        async def get_context_usage(self): return {}
-
-    monkeypatch.setattr(claude, 'ClaudeSDKClient', Client)
-    monkeypatch.setattr(claude, 'create_sdk_mcp_server', lambda name, tools: tools)
-    monkeypatch.setattr(claude.fence_mod, 'ensure_tmp', lambda owner: tmp_path/'temporary')
-    monkeypatch.setattr(claude.ClaudeEngine, '_read', AsyncMock(return_value=('收到', [])))
-    asyncio.run(claude.ClaudeEngine().run(runner, s, human_job(memory_search_enabled=not disabled), Turn(started=1)))
-    options, = opts
-    tools = {t.name for t in options.mcp_servers['anzhuo']}
-    assert (memory_tool.NAME in tools) is not disabled
-    assert 'send_files' in tools and 'delegate_code' not in tools
-    if not disabled:
-        data = {'tool_name': memory_tool.MCP_NAME, 'tool_input': {'query': '周末'}}
-        guard, = [h for h in options.hooks['PreToolUse'] if h.matcher == memory_tool.MCP_NAME]
-        assert not asyncio.run(guard.hooks[0](data, '', None))
-        deny = asyncio.run(guard.hooks[0](data | {'agent_id': 'child'}, '', None))
-        assert deny['hookSpecificOutput']['permissionDecision'] == 'deny'
-        assert asyncio.run(claude.ClaudeEngine.fence(s)(data, '', None)) == {}
 
 
 @pytest.mark.parametrize('mode', ['main', 'resumed-disabled', 'role'])

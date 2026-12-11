@@ -16,6 +16,7 @@ from urllib.parse import quote
 from aiohttp import web
 
 from ..cleanup import attachment_expired
+from ..engines.base import strip_handoff
 from ..folders import display
 from .common import _md
 
@@ -40,7 +41,7 @@ class TurnsMixin:
                 dest.append(src)
         rec = {
             "id": tid, "label": label, "title": title, "request": turn.request, "said": turn.said, "cwd": cwd,
-            "via": turn.via, "memory_inputs": [t if eligible(t) else "" for t in turn.memory_inputs], "memory_referenced": turn.memory_referenced, "interrupted": turn.interrupted,
+            "injected": turn.injected, "via": turn.via, "memory_inputs": [t if eligible(t) else "" for t in turn.memory_inputs], "memory_referenced": turn.memory_referenced, "interrupted": turn.interrupted,
             "started": turn.started, "ended": turn.ended, "schedule_id": turn.schedule_id, "schedule_run_id": turn.schedule_run_id, "checkpoint_before": turn.checkpoint_before, "checkpoint_after": turn.checkpoint_after, "codex_turn_id": turn.codex_turn_id, "model": turn.model, "effort": turn.effort,
             "final_text": turn.final_text, "original_text": turn.original_text or turn.final_text,
             "error": turn.error, "timeline": turn.timeline, "command_jobs": [a for a in turn.agents.values() if a.get('job_id')],
@@ -173,11 +174,18 @@ class TurnsMixin:
             if e["kind"] == "you":
                 steps.append(f"<div class='step'><span class='t'>{t}</span><div><b>你插话</b>：{_md(e['text'])}</div></div>")
             elif e["kind"] == "say":
-                steps.append(f"<div class='step'><span class='t'>{t}</span><div class='say'>{_md(e['text'])}</div></div>")
+                if cleaned := strip_handoff(e["text"]):
+                    steps.append(f"<div class='step'><span class='t'>{t}</span><div class='say'>{_md(cleaned)}</div></div>")
+            elif e["kind"] == "think":
+                first = next((ln.strip().strip("*# ") for ln in str(e.get("text", "")).splitlines() if ln.strip()), "")
+                summary = f"思考 · {first[:48]}{'…' if len(first) > 48 else ''}" if first else "思考"
+                steps.append(f"<div class='step'><span class='t'>{t}</span><div><details><summary>{html.escape(summary)}</summary><div class='say'>{_md(e['text'])}</div></details></div></div>")
             else:
                 detail = e.get("detail") or ""
-                inner = (f"<details><summary>{html.escape(e['text'])}</summary><pre>{html.escape(detail)}</pre></details>"
-                         if detail and detail != e["text"] else html.escape(e["text"]))
+                badge = {"done": "✓ ", "error": "✗ ", "running": "… "}.get(e.get("status") or "", "")
+                label = badge + str(e.get("text", ""))
+                inner = (f"<details><summary>{html.escape(label)}</summary><pre>{html.escape(detail)}</pre></details>"
+                         if detail and detail != e["text"] else html.escape(label))
                 steps.append(f"<div class='step'><span class='t'>{t}</span><div>{inner}</div></div>")
         if steps:
             out.append(f"<h2>完整过程（{len(steps)} 条）</h2><div class='card'>{''.join(steps)}</div>")

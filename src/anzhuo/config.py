@@ -1,5 +1,5 @@
-"""配置与密钥：配置文件在 ~/.config/anzhuo/config.toml，钉钉应用密钥存 macOS 钥匙串；
-网页密码指纹 macOS 存钥匙串（Windows / Linux 存配置目录旁的 web_hash.json）。"""
+"""配置与密钥：配置文件默认在 ~/.config/anzhuo/config.toml（兼容旧路径 ~/.config/anzhuo/config.toml），
+钉钉应用密钥存 macOS 钥匙串；网页密码指纹 macOS 存钥匙串（Windows / Linux 存配置目录旁的 web_hash.json）。"""
 from __future__ import annotations
 
 import json
@@ -11,9 +11,30 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 HOME = Path.home()
-CONFIG_PATH = Path(os.environ.get("ANZHUO_CONFIG", HOME / ".config/anzhuo/config.toml"))
-DATA_DIR = Path(os.environ.get("ANZHUO_DATA", HOME / ".local/share/anzhuo"))
+
+
+def _resolve_path(env_new: str, env_old: str, default_new: Path, default_old: Path) -> Path:
+    if os.environ.get(env_new):
+        return Path(os.environ[env_new])
+    if os.environ.get(env_old):
+        return Path(os.environ[env_old])
+    if default_new.exists():
+        return default_new
+    if default_old.exists():
+        return default_old
+    return default_new
+
+
+CONFIG_PATH = _resolve_path(
+    "ANZHUO_CONFIG", "ANZHUO_CONFIG",
+    HOME / ".config/anzhuo/config.toml", HOME / ".config/anzhuo/config.toml",
+)
+DATA_DIR = _resolve_path(
+    "ANZHUO_DATA", "ANZHUO_DATA",
+    HOME / ".local/share/anzhuo", HOME / ".local/share/anzhuo",
+)
 KEYCHAIN_SERVICE = "anzhuo.dingtalk"
+LEGACY_KEYCHAIN_SERVICE = "anzhuo.dingtalk"
 
 DEFAULT_SEARCH_ROOTS = ["~/Projects", "~/Desktop", "~/Documents", "~/Downloads"]
 
@@ -37,6 +58,7 @@ class Config:
     memory_extra_engines: list[str] = field(default_factory=list)  # 允许携带个人记忆的其他 ACP 引擎名
     deepseek_block: list[str] = field(default_factory=list)  # GPT-6 Luna 对话不许碰的文件夹名（前缀匹配），如 ["私密"]
     scratch_root: str = "~/anzhuo-scratch"  # “不指定文件夹”时的临时文件夹放哪
+    browse_root: str = ""  # “浏览文件夹…”默认打开的起点；空 = ~/Projects（不存在则用主目录）
     # ---- 干活的方式 ----
     max_parallel: int = 3
     auto_route: bool = True  # 直接说话时让分派员判断接着哪个对话、还是新开（router.py）
@@ -50,9 +72,13 @@ class Config:
     translate_english: bool = False  # 默认关闭。打开后，将回复及进度中的英文正文译成中文：只用 GPT-6 Luna，失败保留原文
     # ---- 安全与整理 ----
     auto_review: bool = False  # 危险命令交给 AI 审核员判断；false = 都等你点“允许”（默认）
+    turbo_mode: bool = False  # 无限制自动执行（Turbo）：Antigravity 加 --dangerously-skip-permissions，Codex 用 danger-full-access + never，不再经审核员或手动弹窗确认
     review_policy: str = ""  # 你额外授权审核员放行的事（比如“推送到我自己仓库的 dev 分支可以放行”）
     auto_cleanup: bool = False  # 每天自动归档旧对话记录、清空旧临时文件夹，每月派一次 AI 体检
+    gemini_auto_compact_tokens: int = 300_000  # Gemini 对话达到该 token 数时在一轮结束后自动压缩；0 = 不按 token 触发
+    gemini_auto_compact_pct: int = 65  # Gemini 上下文占比达到该百分比时兜底自动压缩（与 token 上限先到为准）；0 = 不按比例触发
     task_grouping: bool = False  # 自动给对话分任务组（会把标题、文件夹名、上一轮摘要发给模型），默认关
+    task_projects: dict[str, str] = field(default_factory=dict)  # 固定项目名 → 可选默认文件夹短名
     task_group_rules: str = ""  # 你自己的分组规则，接在内置规则后面（比如“同一门课的各小节都归到课程名下”）
     timezone: str = ""  # 定时任务用的时区（如 Asia/Shanghai）；空 = 这台电脑当前的时区
     # 扩展的配置：[ext.名字] 一节原样交给 extensions/名字/（写了这一节才开那个扩展；enabled = false 关掉）
@@ -111,20 +137,22 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
 
 
 def read_secret(client_id: str) -> str:
-    """从钥匙串取钉钉应用密钥；取不到时报错并说明怎么存。"""
-    r = subprocess.run(
-        ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", client_id, "-w"],
-        capture_output=True, text=True,
-    )
-    if r.returncode != 0 or not r.stdout.strip():
-        raise RuntimeError(
-            f"钥匙串里没有钉钉密钥（服务名 {KEYCHAIN_SERVICE}，账户 {client_id}）。"
-            "运行 scripts/save_secret.sh 存一次。"
+    """从钥匙串取钉钉应用密钥（优先新服务名，兼容旧 anzhuo.dingtalk）；取不到时报错并说明怎么存。"""
+    for service in (KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE):
+        r = subprocess.run(
+            ["security", "find-generic-password", "-s", service, "-a", client_id, "-w"],
+            capture_output=True, text=True,
         )
-    return r.stdout.strip()
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    raise RuntimeError(
+        f"钥匙串里没有钉钉密钥（服务名 {KEYCHAIN_SERVICE}，账户 {client_id}）。"
+        "运行 scripts/save_secret.sh 存一次。"
+    )
 
 
 WEB_KEYCHAIN = "anzhuo.web"
+LEGACY_WEB_KEYCHAIN = "anzhuo.web"
 
 
 def _web_hash_path() -> Path:
@@ -133,17 +161,20 @@ def _web_hash_path() -> Path:
 
 
 def read_web_hash(user: str) -> str:
-    """网页登录密码的指纹（PBKDF2）：先看环境变量 ANZHUO_WEB_HASH（演示、测试用），再读钥匙串；
+    """网页登录密码的指纹（PBKDF2）：先看环境变量 ANZHUO_WEB_HASH（兼容 ANZHUO_WEB_HASH），再读钥匙串；
     非 macOS（Windows / Linux）读配置目录旁的 web_hash.json；都没有就返回空（网页谁也进不去）。"""
     if not user:
         return ""
     if os.environ.get("ANZHUO_WEB_HASH"):
         return os.environ["ANZHUO_WEB_HASH"]
+    if os.environ.get("ANZHUO_WEB_HASH"):
+        return os.environ["ANZHUO_WEB_HASH"]
     if sys.platform == "darwin":
-        r = subprocess.run(["security", "find-generic-password", "-s", WEB_KEYCHAIN, "-a", user, "-w"],
-                           capture_output=True, text=True)
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip()
+        for service in (WEB_KEYCHAIN, LEGACY_WEB_KEYCHAIN):
+            r = subprocess.run(["security", "find-generic-password", "-s", service, "-a", user, "-w"],
+                               capture_output=True, text=True)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
     try:
         store = json.loads(_web_hash_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):

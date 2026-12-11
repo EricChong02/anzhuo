@@ -67,19 +67,19 @@ def test_quota_events(tmp_path):
         b = Bridge(Config(client_id="t", allowed_user_ids=["me"], scratch_root=str(tmp_path / "s")), NS(secret="x"), tmp_path / "d")
         got = []
         b.events.on("quota", lambda **k: got.append((k["engine"], k["prev"], k["level"])))
-        b.runner.limits.update({"five_hour": (0.8, "x")})
+        b.runner.limits_gpt.update({"five_hour": (0.8, "x")})
         await b.quota.check()
         await b.quota.check()                                   # 没变档不重复发
-        b.runner.limits.update({"five_hour": (0.92, "x")})
+        b.runner.limits_gpt.update({"five_hour": (0.92, "x")})
         await b.quota.check()
-        s = b.registry.add(Session(num=b.registry.reserve_num(), name="a", cwd=str(tmp_path), limit_until=time.time() + 600))
-        await b.quota.set_level("claude", "撞线", num=s.num)
-        b.runner.limits.update({"five_hour": (0.1, "x")})
+        s = b.registry.add(Session(num=b.registry.reserve_num(), name="a", cwd=str(tmp_path), engine="codex", limit_until=time.time() + 600))
+        await b.quota.set_level("gpt", "撞线", num=s.num)
+        b.runner.limits_gpt.update({"five_hour": (0.1, "x")})
         await b.quota.check()                                   # 还没到点：仍算撞线
         s.limit_until = time.time() - 1
         await b.quota.check()
-        assert [g for g in got if g[0] == "claude"] == [("claude", "充足", "偏紧"), ("claude", "偏紧", "告急"),
-                                                        ("claude", "告急", "撞线"), ("claude", "撞线", "充足")]
+        assert [g for g in got if g[0] == "gpt"] == [("gpt", "充足", "偏紧"), ("gpt", "偏紧", "告急"),
+                                                     ("gpt", "告急", "撞线"), ("gpt", "撞线", "充足")]
     asyncio.run(go())
 
 

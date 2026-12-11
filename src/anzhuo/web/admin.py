@@ -8,7 +8,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import usage
+from .. import engines, usage
 from ..folders import display
 from .common import COOKIE, hash_password
 
@@ -22,11 +22,16 @@ class AdminMixin:
 
     async def _api_admin(self, request: web.Request) -> web.Response:
         b = self.bridge
-        if not getattr(b.runner, "limits_gpt", None):   # GPT 额度平时只在有 GPT 对话时才读；管理页总要看得到
-            try:
-                await b.runner.refresh_gpt_usage()
-            except Exception:  # noqa: BLE001
-                log.debug("读 GPT 额度失败", exc_info=True)
+        refreshes = []
+        if not getattr(b.runner, "limits_gpt", None) and hasattr(b.runner, "refresh_gpt_usage"):   # GPT 额度平时只在有 GPT 对话时才读；管理页总要看得到
+            refreshes.append(("GPT", b.runner.refresh_gpt_usage()))
+        if not getattr(b.runner, "limits_gemini", None) and hasattr(b.runner, "refresh_gemini_usage") and engines.get("gemini").available():
+            refreshes.append(("Gemini", b.runner.refresh_gemini_usage()))
+        if refreshes:
+            results = await asyncio.gather(*(coro for _, coro in refreshes), return_exceptions=True)
+            for (name, _), res in zip(refreshes, results):
+                if isinstance(res, Exception):
+                    log.debug("读 %s 额度失败: %s", name, res)
         now = time.time()
         current_week = request.query.get("period") == "week"
         days = max(7, min(90, int(request.query.get("days") or 30)))
@@ -52,8 +57,10 @@ class AdminMixin:
         return web.json_response({"value": {"md": value["md"], "at": value["at"]} if value else None, "accounts": accts, "usage": usage.summary(rows, names, days, now=now, rate=rate,
                                                                             since=(cycle_start if cycle_start is not None else now) if current_week else None,
                                                                             groups=usage.relay_groups(b.registry.sessions)),
-                                  "limits": self._limits(b.runner.limits),
+                                  "limits": [],
                                   "limits_gpt": self._limits(getattr(b.runner, "limits_gpt", {})),
+                                  "limits_gemini": self._limits(getattr(b.runner, "limits_gemini", {})),
+                                  "gemini_available": engines.get("gemini").available(),
                                   "period": "week" if current_week else "days", "week_available": cycle_start is not None,
                                   "period_start": cycle_start if current_week else None, "rate": rate})
 

@@ -2,14 +2,11 @@ import asyncio
 import json
 from pathlib import Path
 import time
-from types import SimpleNamespace as NS
 
 import pytest
 
+from anzhuo import command_jobs
 from anzhuo.command_jobs import CommandJobs, read, save
-from anzhuo.engines import claude
-from anzhuo.report import Turn, live_agents
-from anzhuo.sessions import Runner, Session
 
 
 @pytest.mark.parametrize('command,state,code', [('echo hello', 'completed', 0), ('echo broken; exit 7', 'failed', 7)])
@@ -80,79 +77,9 @@ asyncio.run(main())
     assert (state.parent / 'output.log').read_text().strip() == 'survived'
 
 
-def tools(tmp_path, monkeypatch, restricted=False):
-    monkeypatch.setattr(claude, 'create_sdk_mcp_server', lambda name, tools: {t.name: t.handler for t in tools})
-    r = Runner(NS(path=tmp_path / 'sessions.json'), None)
-    s = Session(1, '验收', str(tmp_path), root=str(tmp_path) if restricted else '')
-    t = Turn(started=time.time())
-    return r, s, t, claude.ClaudeEngine.tools(r, t, s)
-
-
-def test_tool_approval_and_real_progress(tmp_path, monkeypatch):
-    r, s, t, ts = tools(tmp_path, monkeypatch)
-    calls = []
-
-    async def approve(*args):
-        calls.append(args[-1])
-        return args[-1] != 'echo denied'
-    monkeypatch.setattr(claude.policy, 'approve', approve)
-
-    async def go():
-        denied = await ts['run_command'](dict(command='echo denied', title='拒绝'))
-        assert denied['isError'] and not (tmp_path / 'command_jobs').exists()
-        result = await ts['run_command'](dict(command='echo checked', title='真实验收'))
-        assert not result['isError']
-        assert calls == ['echo denied', 'echo checked']
-        assert live_agents(t)[0]['status'] == 'done'
-        assert t.timeline[-1]['text'] == '真实验收：命令通过'
-        assert t.commands == ['echo checked']
-    asyncio.run(go())
-
-
-def test_restricted_and_role_cannot_bypass(tmp_path, monkeypatch):
-    r, s, t, ts = tools(tmp_path, monkeypatch, True)
-    assert 'run_command' not in ts and 'command_status' not in ts
-    assert 'run_command' not in claude.build_user_instructions(str(tmp_path))
-    r, s, t, ts = tools(tmp_path, monkeypatch)
-    r.role = lambda s: {'disallowed': ['Bash']}
-    result = asyncio.run(ts['run_command'](dict(command='echo no', title='无权限')))
-    assert result['isError'] and not (tmp_path / 'command_jobs').exists()
-
-
-def test_background_bash_blocked_before_execution(tmp_path, monkeypatch):
-    r, s, t, _ = tools(tmp_path, monkeypatch)
-    hook = claude.ClaudeEngine.guard(r, s, t)
-    result = asyncio.run(hook(dict(tool_input=dict(command='sleep 60', run_in_background=True)), '', None))
-    assert result['hookSpecificOutput']['permissionDecision'] == 'deny'
-
-
-def test_monitor_blocked_before_execution(tmp_path, monkeypatch):
-    r, s, t, _ = tools(tmp_path, monkeypatch)
-    hook = claude.ClaudeEngine.guard(r, s, t)
-    result = asyncio.run(hook(dict(tool_name='Monitor', tool_input=dict(command='sleep 60')), '', None))
-    assert result['hookSpecificOutput']['permissionDecision'] == 'deny'
-    assert 'run_command' in result['hookSpecificOutput']['permissionDecisionReason']
-
-
-def test_phone_stop_cancels_managed_command(tmp_path, monkeypatch):
-    r, s, t, ts = tools(tmp_path, monkeypatch)
-    async def go():
-        r.turns[s.num] = t
-        task = asyncio.create_task(ts['run_command'](dict(command='sleep 60', title='停止联调')))
-        jobs = CommandJobs(tmp_path / 'command_jobs')
-        while not jobs.recent(1) or 'pid' not in jobs.recent(1)[0]:
-            await asyncio.sleep(0.05)
-        assert await r.stop(s.num)
-        result = await task
-        assert result['isError'] and t.interrupted
-        assert jobs.recent(1)[0]['state'] == 'interrupted'
-        assert not r.image_tasks and live_agents(t)[0]['status'] == 'failed'
-    asyncio.run(go())
-
-
 def test_live_command_list_only_shows_running_commands():
     import subprocess
-    source = (Path(claude.__file__).parents[1] / 'static/app/core.js').read_text()
+    source = (Path(command_jobs.__file__).parent / 'static/app/core.js').read_text()
     function = source[source.index('function agentsHTML('):source.index('function procHTML(')]
     program = 'const esc=s=>s;const dur=s=>s;' + function
     program += """

@@ -62,6 +62,28 @@ def say(sid, text):
 
 
 def run_prompt(rid, sid, text):
+    if "步骤清单" in text:
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "u1", "title": "Run update_steps", "status": "in_progress"})
+        update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "u1", "status": "completed",
+                     "rawInput": {"steps": [
+                         {"title": "核对代码", "status": "done"},
+                         {"title": "补充测试", "status": "in_progress"},
+                         {"title": "重启服务", "status": "pending"},
+                     ]}})
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "r1", "title": "Read a.txt", "kind": "read",
+                     "status": "completed", "locations": [{"path": os.path.join(os.getcwd(), "a.txt")}]})
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "u2", "title": "Run update_steps", "status": "completed",
+                     "rawInput": {"steps": [
+                         {"title": "核对代码", "status": "done"},
+                         {"title": "补充测试", "status": "done"},
+                         {"title": "重启服务", "status": "skipped"},
+                     ]}})
+        say(sid, "已按步骤做完")
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        return
+    if "拒绝" in text:
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "refusal"}})
+        return
     if "订阅" in text:
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Authentication required: subscription has no access"}})
         return
@@ -124,13 +146,22 @@ def main():
         method, params, rid = msg.get("method"), msg.get("params") or {}, msg.get("id")
         log({"method": method, "params": params})
         if method == "initialize":
-            send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {
-                "loadSession": True, "sessionCapabilities": {"resume": {}, "additionalDirectories": {}}}}})
-        elif method in ("session/new", "session/resume"):
+            caps = {"loadSession": True, "sessionCapabilities": {"resume": {}, "additionalDirectories": {}}}
+            if os.environ.get("FAKE_ACP_ANTIGRAVITY"):
+                caps["sessionCapabilities"]["fork"] = {}
+                caps["sessionCapabilities"]["close"] = {}
+                caps["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
+            send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": caps}})
+        elif method in ("session/new", "session/resume", "session/fork"):
             models = [{"value": "fake-1", "name": "Fake 1"}, {"value": "fake-2", "name": "Fake 2"}]
             if os.environ.get("FAKE_ACP_HYDROGEN"):
                 models.append({"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"})
-            sid = params.get("sessionId") or f"s-{int(time.time() * 1000)}"
+            if os.environ.get("FAKE_ACP_NEON"):
+                models.append({"value": "gemini-4-neon", "name": "Gemini 4 Neon"})
+            if method == "session/fork":
+                sid = f"fork-{int(time.time() * 1000)}"
+            else:
+                sid = params.get("sessionId") or f"s-{int(time.time() * 1000)}"
             config_options = [
                 {"type": "select", "id": "model", "category": "model", "currentValue": "fake-1",
                  "options": models},
@@ -138,6 +169,8 @@ def main():
                  "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"},
                              {"value": "high", "name": "High"}, {"value": "medium", "name": "Medium"}]}]
             send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid, "configOptions": config_options}})
+        elif method == "session/close":
+            send({"jsonrpc": "2.0", "id": rid, "result": {}})
         elif method == "session/set_config_option":
             next(option for option in config_options if option["id"] == params["configId"])["currentValue"] = params["value"]
             send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": config_options}})

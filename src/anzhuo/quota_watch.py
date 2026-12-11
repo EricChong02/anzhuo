@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import TYPE_CHECKING
@@ -32,16 +33,48 @@ class QuotaWatch:
         await self.b.events.emit("quota", engine=engine, level=level, prev=prev,
                                  limits=dict(engines.get(engine).limits(self.b.runner)), num=num)
 
+    def _record_snap(self, engine: str, limits: dict) -> None:
+        """记下 GPT / Gemini 周额度读数，供双引擎周报统计。"""
+        week = (limits or {}).get("seven_day")
+        if not week or not isinstance(week[0], (int, float)):
+            return
+        pct = round(max(0.0, min(100.0, float(week[0]) * 100)), 1)
+        path = self.b.data_dir / "engine_snaps.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        rows = data.get(engine)
+        if not isinstance(rows, list):
+            rows = []
+        now = time.time()
+        if rows and now - rows[-1][0] < 300 and rows[-1][1] == pct:
+            return
+        rows.append([now, pct])
+        data[engine] = rows[-1200:]
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(path)
+        except OSError:
+            pass
+
     async def check(self) -> None:
         """刚读过额度：各家按用了多少分档。撞线的要等撞线的对话都到点恢复了，才按用量重新分档。"""
         now = time.time()
         for eng in engines.known():
             if not eng.has_quota:
                 continue
+            lim = eng.limits(self.b.runner)
+            if eng.key in ("gpt", "gemini"):
+                self._record_snap(eng.key, lim)
             if self.levels.get(eng.key) == "撞线" and any(
                     s.limit_until > now and engines.get(s.engine) is eng for s in self.b.registry.visible()):
                 continue
-            await self.set_level(eng.key, quota.level(eng.limits(self.b.runner)))
+            await self.set_level(eng.key, quota.level(lim))
 
     def _said(self, engine: str, level: str, prev: str, limits: dict, num: int | None = None) -> None:
         e = engines.get(engine)
@@ -78,16 +111,15 @@ class QuotaWatch:
                 asyncio.create_task(self.auto_resume(s.num, s.limit_until))
 
     async def loop(self) -> None:
-        """Claude 的额度每 10 分钟读一次（重启后不用等第一轮做完，侧栏一打开就有）；有别家对话时别家的也读。"""
+        """每 10 分钟读一次各可用引擎的额度（Codex / Gemini 等）；Claude 已卸载不再查询。"""
         b = self.b
         while True:
-            try:
-                await b.runner.refresh_usage(force=True)
-                if week := b.runner.limits.get("seven_day"):
-                    b.spend.snap(round(week[0] * 100, 1))   # 刚读到的本周额度 %，换算比例用
-            except Exception:  # noqa: BLE001
-                log.debug("读 Claude 额度失败", exc_info=True)
-            for eng in {engines.get(s.engine) for s in b.registry.visible()} - {engines.CLAUDE}:   # 别家：有对话在用、能查才查
+            others = {engines.get(s.engine) for s in b.registry.visible()}
+            for key in ("codex", "gemini"):
+                eng = engines.get(key)
+                if eng.has_quota and eng.available():
+                    others.add(eng)
+            for eng in others - {engines.CLAUDE}:
                 if not eng.has_quota:
                     continue
                 try:

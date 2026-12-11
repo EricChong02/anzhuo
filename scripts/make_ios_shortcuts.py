@@ -172,7 +172,7 @@ def build(base, token, mode):
     condition = group()
     add('conditional', WFInput={'Type': 'Variable', 'Variable': attachment(typed(variable('目标'), 'WFStringContentItem'))}, WFCondition=4,
         WFConditionalActionString=plain_text('新开对话'), WFControlFlowMode=0, GroupingIdentifier=condition)
-    model = choose(['自动选择', 'Claude Opus', 'Claude Sonnet', 'Claude Haiku', 'GPT'], '新对话使用哪个模型？')
+    model = choose(['自动选择', 'GPT', 'Gemini'], '新对话使用哪个模型？')
     setvar('模型', model)
     add('conditional', WFControlFlowMode=1, GroupingIdentifier=condition)
     add('alert', WFAlertActionTitle='沿用已有模型', WFAlertActionMessage='补充已有任务会沿用原模型。要换模型，请先在“补充已有任务／新开”中选择“新开对话”。', WFAlertActionCancelButtonShown=False)
@@ -204,7 +204,10 @@ def build(base, token, mode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', required=True, help='远窗 HTTPS 地址')
-    parser.add_argument('--token-file', type=Path, default=Path.home() / '.local/share/anzhuo/shortcut.json')
+    default_token = Path.home() / '.local/share/anzhuo/shortcut.json'
+    if not default_token.exists() and (Path.home() / '.local/share/anzhuo/shortcut.json').exists():
+        default_token = Path.home() / '.local/share/anzhuo/shortcut.json'
+    parser.add_argument('--token-file', type=Path, default=default_token)
     parser.add_argument('--output-dir', type=Path, required=True)
     args = parser.parse_args()
     if not args.base.startswith('https://'):
